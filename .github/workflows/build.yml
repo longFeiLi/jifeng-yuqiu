@@ -1,0 +1,24 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Report tests
+        run: |
+          swiftc Model.swift Archive.swift Tests/main.swift -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check"
+      - name: Build Apple Watch and iPhone without signing
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcodebuild -project Rally.xcodeproj -scheme RallyTarget -configuration Debug -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
