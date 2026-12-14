@@ -1,0 +1,63 @@
+# 疾风羽球 · Jifeng Yuqiu
+
+[![Build](https://github.com/longFeiLi/jifeng-yuqiu/actions/workflows/build.yml/badge.svg)](https://github.com/longFeiLi/jifeng-yuqiu/actions/workflows/build.yml)
+
+用 Apple Watch 记录一场羽毛球训练，在 iPhone 上回看每次挥拍附近的心率和活动能量。SwiftUI、Swift Charts、HealthKit、Core Motion 和 WatchConnectivity 实现，无需注册或自建服务器。
+
+**开发预览版** · 需要自行签名安装。动作识别采用实验性规则，尚未用真实比赛标注数据验证。请勿把估算拍速或击球分类当作专业测量结果。
+
+## 怎样记录一场球
+
+1. 把手表戴在持拍手上，确认系统中佩戴手腕及数码表冠方向正确。打开手表端开关，首次使用时授权健康和运动数据，等计时开始。
+2. 训练时可查看时长、心率、活动能量、估计挥拍和杀球数。关闭开关后结束本场。每次开关对应一条按时间排列的记录，无需手动填场次。
+3. 手表保存本地档案并尝试写入 Apple 健康。iPhone 接收文件后可离线查看报表。若手机不在身边，恢复连接后可在手表上重传，重复接收按场次 ID 覆盖。
+4. 手机端可选填场地备注，并按场地或日期查找记录。场地是整场标签，不采集 GPS。换场需要分开记录时，关闭再重新开启。
+
+## 报表怎么读
+
+从开场时间分段。例如 19:20 开始、22:29 结束，会得到 19:20–20:20、20:20–21:20、21:20–22:20 和最后 9 分钟。跨午夜不会自动断开。点击全场或某一小时，下面的指标和图表一起切换。
+
+| 视图 | 可查看内容 |
+| --- | --- |
+| 全场与每小时 | 时长、心率均值和范围、活动千卡、挥拍和杀球、正反手、上手下手、最长连拍、平均和最高估算拍速 |
+| 心率趋势 | 心率采样点与估计杀球时间线 |
+| 1 / 5 / 15 分钟 | 选择时段，查看平均心率、能量、动作分布，可只看杀球 |
+| 逐拍明细 | 动作时刻、分类、估算拍速、最近心率及实际采样时间、从开场累计的活动千卡 |
+
+- 心率是样本算术均值。每拍仅匹配前后 10 秒内最近的心率，缺少数据时显示「—」。时间相近不代表该动作引起了心率变化。
+- 优先读取本次训练关联的健康样本，缺失时使用实时回调记录。跨时间段的能量按重叠时长分摊，累计值不能解释为单拍热量。显示值四舍五入。
+- 手腕运动按约 50 Hz 请求采样，用加速度和角速度峰值检测挥拍。相邻峰值有 0.36 秒去重间隔，3 秒内连续挥拍计为连拍。甩手、空挥和走动都可能误判，连拍不能代表双方实际回合数。
+- 根据佩戴方向、旋转方向及重力方向上的加速度估算正反手、上手下手和杀球。腕部角速度乘以假设的 0.60 米有效半径换算为 km/h，未测量球速。握拍、手腕姿态、球拍长度和传感器量程都会影响结果。当前不单独识别高远球。
+
+## 数据与隐私
+
+两端的应用档案放在各自 Application Support/RallyLocal 目录，标记为排除备份。手机端场地备注独立保存，重传不会覆盖备注。手表在有数据回调时约每分钟暂存一次。意外退出后可尝试保留最近暂存点之前的数据，无法恢复未采样部分。卸载两端应用可能永久丢失本地档案。
+
+只在手表端发起 [HealthKit 运动会话](https://developer.apple.com/documentation/healthkit/running-workout-sessions)，不导入过去的运动。正常结束时调用 finishWorkout 保存羽毛球训练。手机接收报表，不重复写入健康。动作明细和场地备注只在应用内使用。Apple 健康中的副本受用户的[系统健康同步设置](https://support.apple.com/en-mide/guide/iphone/iph11f1eb698/27/ios/27)管理。应用没有向开发者发送数据的服务。请勿将真实健康数据、设备日志、签名或证书提交到公开仓库。
+
+## 开发与安装
+
+最低目标为 iOS 17、watchOS 10。使用支持实际设备系统版本的完整 Xcode，安装 iOS 和 watchOS 平台组件。
+
+1. 克隆仓库，打开 Rally.xcodeproj。在项目 Build Settings 中把 RALLY_ID 改成自己的唯一标识，保留手表标识的 .watchkitapp 后缀。
+2. 在 RallyTarget 和 RallyWatchTarget 的 Signing & Capabilities 中选择同一开发团队，使用自动签名。确认手表目标启用 HealthKit 和 Background Modes → Workout processing。
+3. 连接 iPhone 和已配对的 Apple Watch，按 Xcode 提示信任设备并开启开发者模式。[Apple 真机运行指南](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
+4. 先将 RallyTarget 运行到 iPhone 并打开应用，再将 RallyWatchTarget 运行到手表。首次使用先进行短测。
+
+### 在 Mac 上看合成数据
+
+在项目目录运行以下命令。点击生成 3 小时 9 分钟示例，或打开模拟开关，1 秒对应 1 分钟。示例退出后清空，不读写 Apple 健康。
+
+```sh
+swiftc Model.swift Phone.swift -o /tmp/JifengDemo
+/tmp/JifengDemo
+```
+
+### 测试与真机检查
+
+```sh
+swiftc Model.swift Archive.swift Tests/main.swift -o /tmp/JifengTests
+/tmp/JifengTests
+```
+
+合成测试覆盖小时边界、能量分摊、心率匹配、动作峰值去重、三小时统计和编码解码。GitHub Actions 执行无签名构建。真机待验证项目包括熄屏采样、三小时续航、离线重传、健康记录唯一性，以及与人工计数对照的动作准确率。
