@@ -266,6 +266,7 @@ struct StrokePanel: View {
                     }
                 }
             }
+            Text("疑似高远球  \(part.shots.filter { $0.clear == true }.count) 次").font(.callout.bold()).foregroundStyle(teal)
             Text("拍速由腕部角速度估算，非球速。动作分类未校准，连拍按相邻挥拍间隔不超过 3 秒统计。").font(.caption).foregroundStyle(.secondary)
         }.card()
     }

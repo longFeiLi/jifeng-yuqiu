@@ -46,3 +46,8 @@ let data = try JSONEncoder().encode(Recording(game:match,report:demo))
 let restored = try JSONDecoder().decode(Recording.self,from:data)
 assert(restored.report.healthID == demo.healthID && restored.report.total.shots.count == full.shots.count)
 print("PASS: swing detection, 3-hour alignment, nearest pulse, local recording")
+for offset in [4.0,4.02] {
+    _ = detector.ingest(.init(time:start.addingTimeInterval(offset),g:3,angular:14,roll:2,down:-1.5))
+}
+let high = detector.flush()!
+assert(high.clear == true && !high.smash && high.overhead)

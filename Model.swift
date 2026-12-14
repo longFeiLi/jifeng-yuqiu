@@ -78,7 +78,7 @@ enum Demo {
             let i = shots.count
             let smash = i % 23 == 2
             shots.append(Stroke(time:t,forehand:i % 3 != 1,overhead:smash || i % 2 == 0,
-                                smash:smash,speed:smash ? 68 : Double(21+(i*7)%28)))
+                                smash:smash,speed:smash ? 68 : Double(21+(i*7)%28),clear:!smash && i % 14 == 0))
             t = t.addingTimeInterval(i % 5 == 4 ? 75 : 1.6)
         }
         return Report(start:a,end:b,beats:beats.sorted{$0.time < $1.time},burns:burns,strokes:shots)
@@ -93,8 +93,9 @@ struct Stroke: Identifiable, Codable {
     let overhead: Bool
     let smash: Bool
     let speed: Double
+    var clear: Bool?
     var name: String {
-        (forehand ? "正手" : "反手") + (smash ? "杀球" : overhead ? "上手" : "下手")
+        (forehand ? "正手" : "反手") + (smash ? "杀球" : clear == true ? "高远球" : overhead ? "上手" : "下手")
     }
 }
 
@@ -120,10 +121,11 @@ struct StrokeDetector {
         defer { peak = nil; first = nil; samples = 0 }
         guard samples >= 2, let p = peak, p.angular >= 7 else { return nil }
         previous = p.time
-        let high = p.down > -0.25
+        let clear = p.angular >= 12 && p.g >= 2.5 && p.down < -0.9
+        let high = clear || p.down > -0.25
         return Stroke(time:p.time,forehand:p.roll >= 0,overhead:high,
                       smash:high && p.angular >= 16 && p.g >= 3 && p.down > 0.7,
-                      speed:p.angular * 0.60 * 3.6)
+                      speed:p.angular * 0.60 * 3.6,clear:clear)
     }
 }
 
