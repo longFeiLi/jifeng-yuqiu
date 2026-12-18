@@ -51,3 +51,59 @@ for offset in [4.0,4.02] {
 }
 let high = detector.flush()!
 assert(high.clear == true && !high.smash && high.overhead)
+let stats = CourtStats.single(full,motion:true)
+assert(stats.percent == 300 && stats.swings == full.shots.count)
+assert(stats.forehand == full.forehands && stats.high == full.overheads)
+assert(stats.smash == full.smashes && stats.fastest == full.fastest && stats.longest == full.longest)
+assert(stats.clear == full.shots.filter { $0.clear == true }.count && stats.mean == full.mean)
+assert(stats.low == full.low && stats.peak == full.peak && stats.kcal == full.kcal)
+let midnight = Calendar.current.startOfDay(for:start)
+let before = midnight.addingTimeInterval(-60), after = midnight.addingTimeInterval(60)
+let overnight = Report(start:before,end:after,beats:[Beat(time:midnight,bpm:142)],
+                       burns:[Burn(start:before,end:after,kcal:10)])
+var day = CourtStats()
+day.include(overnight,on:midnight)
+assert(day.duration == 60 && day.kcal == 5 && day.swings == nil && day.mean == 142)
+day.include(demo,on:start)
+var split = CourtStats()
+let edge = start.addingTimeInterval(1)
+split.include(Slice(start:start,end:edge,beats:[],kcal:1,shots:[smash]),motion:true)
+split.include(Slice(start:edge,end:start.addingTimeInterval(11340),beats:[],kcal:1007,shots:[back]),motion:true)
+assert(split.percent == 315 && split.games == 2 && split.longest == 1 && split.kcal == 1008)
+assert(split.swings == 2 && split.forehand == 1 && split.smash == 1 && split.mean == nil)
+print("PASS: daily goal, ten metrics, heart rates, midnight and multi-game boundaries")
+
+// A long continuous movement must not turn into a stream of false hits.
+var sustained = StrokeDetector()
+var hits = [Stroke]()
+for i in 0..<100 {
+    if let shot = sustained.ingest(.init(time:start.addingTimeInterval(Double(i)/50),g:4,angular:18,roll:2,down:1)) { hits.append(shot) }
+}
+assert(hits.count == 1)
+for i in 100..<120 {
+    _ = sustained.ingest(.init(time:start.addingTimeInterval(Double(i)/50),g:0,angular:0,roll:0,down:0))
+}
+for i in 120..<140 {
+    if let shot = sustained.ingest(.init(time:start.addingTimeInterval(Double(i)/50),g:2,angular:12,roll:-2,down:1)) { hits.append(shot) }
+}
+assert(hits.count == 2 && !hits[1].forehand)
+var adjusted = r
+adjusted.reconcileEnergy(samples:[],total:6)
+assert(adjusted.total.kcal == 6 && adjusted.hours[0].kcal == 3 && adjusted.hours[1].kcal == 3)
+adjusted.reconcileEnergy(samples:[Burn(start:start,end:t,kcal:4)],total:5)
+assert(adjusted.total.kcal == 5 && adjusted.hours[0].kcal == 5)
+print("PASS: sustained motion, rearming and Apple Health energy reconciliation")
+let tmp = try Archive.draft()
+try data.write(to:tmp)
+let wrongName = try? Archive.receive(tmp,name:"wrong.json")
+assert(wrongName == nil)
+for _ in 0..<2 {
+    let received = try Archive.receive(tmp,name:match.id.uuidString+".json")
+    assert(received == match.id)
+}
+let files = try Archive.files()
+let phone = try Archive.read(Archive.url(match.id))
+assert(files.count == 1 && phone.report.total.shots.count == full.shots.count && phone.report.total.kcal == full.kcal)
+try FileManager.default.removeItem(at:tmp)
+try FileManager.default.removeItem(at:Archive.url(match.id))
+print("PASS: reject mismatched ID, repeat delivery, disk readback")

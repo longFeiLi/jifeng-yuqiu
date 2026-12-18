@@ -36,11 +36,14 @@ func clock(_ d: Date) -> String { d.formatted(.dateTime.hour(.twoDigits(amPM:.om
 }
 
 struct History: View {
+    @State private var today = CourtStats()
+    @State private var history = false
     @State private var query = ""
     @State private var courts = [UUID:String]()
     @State private var games = [Game]()
     @State private var error = ""
     @State private var loading = false
+    @State private var refreshID = UUID()
     @Environment(\.scenePhase) private var phase
     #if os(macOS)
     @State private var since: Date?
@@ -54,18 +57,25 @@ struct History: View {
     }
     func add(_ length: Double) {
         let now = Date()
-        games.insert(Game(id:UUID(),start:now.addingTimeInterval(-length),end:now,duration:length,energy:length/11.25),at:0)
+        let game = Game(id:UUID(),start:now.addingTimeInterval(-length),end:now,duration:length,energy:length/11.25)
+        games.insert(game,at:0)
+        today.include(Demo.report(game.start,game.end,[game]),on:now)
+        history = false
     }
     #else
     func refresh() async {
-        guard !loading else { return }
+        let token = UUID()
+        refreshID = token
         loading = true
-        defer { loading = false }
+        defer { if refreshID == token { loading = false } }
         do {
-            games = try Archive.files().map { try Archive.read($0).game }.sorted { $0.start > $1.start }
+            let summary = try await LocalSummary.load(Date())
+            guard token == refreshID else { return }
+            games = summary.games
+            today = summary.today
             courts = Dictionary(uniqueKeysWithValues:games.map { ($0.id,Archive.court($0.id)) })
             error = ""
-        } catch { self.error = error.localizedDescription }
+        } catch { if refreshID == token { self.error = error.localizedDescription } }
     }
     #endif
     var body: some View {
@@ -74,7 +84,10 @@ struct History: View {
                 VStack(alignment:.leading,spacing:16) {
                     Label("疾风羽球   /   RALLY",systemImage:"figure.badminton").font(.headline).foregroundStyle(teal)
                     HStack {
-                        Text("运动记录").font(.largeTitle.bold())
+                        Picker("报表",selection:$history) {
+                            Text("今日数据").tag(false)
+                            Text("运动记录").tag(true)
+                        }.pickerStyle(.segmented)
                         Spacer()
                         #if os(iOS)
                         if loading { ProgressView() }
@@ -94,6 +107,17 @@ struct History: View {
                     }.card()
                     #endif
                     if !error.isEmpty { Text(error).foregroundStyle(coral) }
+                    if !history {
+                        HStack {
+                            Text(Date.now.formatted(.dateTime.month().day().weekday())).font(.headline)
+                            Spacer()
+                            Text("已记录 \(today.games) 场").foregroundStyle(teal)
+                        }
+                        Dashboard(stats:today)
+                        if !games.isEmpty {
+                            Button("查看运动记录"){ history = true }.buttonStyle(.borderedProminent)
+                        }
+                    }
                     if games.isEmpty && !loading {
                         VStack(alignment:.leading,spacing:10) {
                             Text("还没有可见的场次").font(.headline)
@@ -103,32 +127,35 @@ struct History: View {
                             #endif
                         }.card()
                     }
-                    #if os(iOS)
-                    if !games.isEmpty { TextField("搜索场地或日期",text:$query).textFieldStyle(.roundedBorder) }
-                    #endif
-                    ForEach(games.filter { query.isEmpty || (courts[$0.id] ?? "").localizedStandardContains(query) || $0.start.formatted(date:.numeric,time:.omitted).contains(query) }) { game in
-                        NavigationLink {
-                            Details(game:game)
-                        } label: {
-                            VStack(alignment:.leading,spacing:12) {
-                                HStack {
-                                    Text(game.start.formatted(date:.abbreviated,time:.shortened)).font(.headline)
-                                    Spacer()
-                                    Image(systemName:"chevron.right")
-                                }
-                                if let name = courts[game.id], !name.isEmpty { Text(name).foregroundStyle(teal) }
-                                HStack {
-                                    Text(elapsed(game.duration)).font(.title2.bold().monospacedDigit()).foregroundStyle(teal)
-                                    Spacer()
-                                    Text(number(game.energy)+" 千卡")
-                                }
-                            }.card()
-                        }.buttonStyle(.plain)
+                    if history {
+                        #if os(iOS)
+                        if !games.isEmpty { TextField("搜索场地或日期",text:$query).textFieldStyle(.roundedBorder) }
+                        #endif
+                        ForEach(games.filter { query.isEmpty || (courts[$0.id] ?? "").localizedStandardContains(query) || $0.start.formatted(date:.numeric,time:.omitted).contains(query) }) { game in
+                            NavigationLink {
+                                Details(game:game)
+                            } label: {
+                                VStack(alignment:.leading,spacing:12) {
+                                    HStack {
+                                        Text(game.start.formatted(date:.abbreviated,time:.shortened)).font(.headline)
+                                        Spacer()
+                                        Image(systemName:"chevron.right")
+                                    }
+                                    if let name = courts[game.id], !name.isEmpty { Text(name).foregroundStyle(teal) }
+                                    HStack {
+                                        Text(elapsed(game.duration)).font(.title2.bold().monospacedDigit()).foregroundStyle(teal)
+                                        Spacer()
+                                        Text(number(game.energy)+" 千卡")
+                                    }
+                                }.card()
+                            }.buttonStyle(.plain)
+                        }
                     }
                 }.padding(20)
             }.background(wash.ignoresSafeArea())
             #if os(iOS)
             .task { await refresh() }
+            .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in Task { await refresh() } }
             .onReceive(NotificationCenter.default.publisher(for:Transfer.changed)) { note in
                 if let message = note.object as? String { error = message }
                 else { Task { await refresh() } }
@@ -165,43 +192,14 @@ struct Details: View {
                             }
                         }
                     }
-                    HStack(spacing:15) {
-                        ZStack {
-                            Circle().stroke(.white,lineWidth:9)
-                            Circle().trim(from:0,to:CGFloat(part.end.timeIntervalSince(part.start)/max(1,game.end.timeIntervalSince(game.start))))
-                                .stroke(AngularGradient(colors:[.mint,.cyan,.indigo,.mint],center:.center),style:StrokeStyle(lineWidth:9,lineCap:.round)).rotationEffect(.degrees(-90))
-                            VStack {
-                                Text("时长").font(.caption)
-                                Text(elapsed(selected == 0 ? game.duration : part.end.timeIntervalSince(part.start))).font(.headline.monospacedDigit())
-                            }
-                        }.frame(width:114,height:114)
-                        VStack(alignment:.leading,spacing:7) {
-                            Label("平均心率",systemImage:"heart.fill").foregroundStyle(coral)
-                            Text(number(part.mean)+" 次/分").font(.title2.bold())
-                            Text("最低 \(number(part.low)) · 最高 \(number(part.peak))").font(.callout)
-                            Text("活动 \(number(selected == 0 ? game.energy ?? part.kcal : part.kcal)) 千卡").font(.callout)
-                        }.frame(maxWidth:.infinity)
-                    }.padding(.vertical,8)
-                    if report.strokes != nil { StrokePanel(part:part) }
-                    else { Text("未采集到手腕动作数据").card() }
-                    VStack(alignment:.leading,spacing:12) {
-                        Text("心率趋势   ·   \(clock(part.start)) – \(clock(part.end))").font(.headline)
-                        if part.beats.isEmpty { Text("本时段未采集到心率，请检查手表权限及佩戴情况。") }
-                        else {
-                            Chart {
-                                ForEach(part.shots.filter(\.smash)) { shot in
-                                    RuleMark(x:.value("杀球",shot.time)).foregroundStyle(teal.opacity(0.35))
-                                }
-                                ForEach(part.beats) { beat in
-                                PointMark(x:.value("时间",beat.time),y:.value("次/分",beat.bpm))
-                                    .symbolSize(7).foregroundStyle(coral.opacity(0.76))
-                                }
-                            }.chartXScale(domain:part.start...part.end).chartXAxis { AxisMarks(values:.automatic(desiredCount:4)) { _ in
-                                AxisValueLabel(format:.dateTime.hour().minute())
-                            }}.frame(height:165)
-                        }
-                        if part.smashes > 0 { Text("红点为心率，绿色竖线为估计杀球时间").font(.caption) }
-                    }.card()
+                    let stats = CourtStats.single(part,motion:report.strokes != nil)
+                    HStack {
+                        Text(elapsed(stats.duration)).font(.title2.bold().monospacedDigit())
+                        Spacer()
+                        Text("平均拍速 " + number(stats.averageSpeed) + " km/h").font(.callout)
+                    }
+                    Dashboard(stats:stats,showGoal:false)
+                    ChartPanel(report:report,part:part).id(selected)
                     Timeline(report:report,part:part).id(selected)
                     VStack(alignment:.leading,spacing:12) {
                         Text("逐小时对比").font(.headline)
@@ -235,47 +233,6 @@ struct Details: View {
 
 private func precise(_ date: Date) -> String {
     date.formatted(.dateTime.hour(.twoDigits(amPM:.omitted)).minute().second())
-}
-
-struct StrokePanel: View {
-    let part: Slice
-    var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            Text("击球分析  ·  估算").font(.headline)
-            Grid(alignment:.leading,horizontalSpacing:18,verticalSpacing:14) {
-                GridRow {
-                    metric("挥拍",part.shots.count)
-                    metric("杀球",part.smashes)
-                    metric("最长连拍",part.longest)
-                }
-                GridRow {
-                    metric("正手",part.forehands)
-                    metric("反手",part.shots.count-part.forehands)
-                    VStack(alignment:.leading) {
-                        Text("最高 km/h").font(.caption)
-                        Text(number(part.fastest)).font(.title2.bold()).foregroundStyle(teal)
-                    }
-                }
-                GridRow {
-                    metric("上手",part.overheads)
-                    metric("下手",part.shots.count-part.overheads)
-                    VStack(alignment:.leading) {
-                        Text("均速 km/h").font(.caption)
-                        Text(number(part.shots.isEmpty ? nil : part.shots.reduce(0){ $0+$1.speed } / Double(part.shots.count)))
-                            .font(.title2.bold()).foregroundStyle(teal)
-                    }
-                }
-            }
-            Text("疑似高远球  \(part.shots.filter { $0.clear == true }.count) 次").font(.callout.bold()).foregroundStyle(teal)
-            Text("拍速由腕部角速度估算，非球速。动作分类未校准，连拍按相邻挥拍间隔不超过 3 秒统计。").font(.caption).foregroundStyle(.secondary)
-        }.card()
-    }
-    func metric(_ label: String, _ value: Int) -> some View {
-        VStack(alignment:.leading) {
-            Text(label).font(.caption)
-            Text(String(value)).font(.title2.bold()).foregroundStyle(teal)
-        }.frame(maxWidth:.infinity,alignment:.leading)
-    }
 }
 
 struct Timeline: View {
@@ -361,4 +318,79 @@ struct CourtName: View {
         }
         #endif
     }
+}
+
+import WebKit
+
+private struct ChartBucket: Encodable {
+    let label: String
+    let heart, swings, smash: Int?
+    let energy: Double?
+
+    init(_ s: Slice, motion: Bool) {
+        label = clock(s.start) + " – " + clock(s.end)
+        heart = s.mean.map { Int($0.rounded()) }
+        swings = motion ? s.shots.count : nil
+        smash = motion ? s.smashes : nil
+        energy = s.kcal.map { ($0 * 10).rounded() / 10 }
+    }
+}
+
+private struct ChartPanel: View {
+    let report: Report
+    let part: Slice
+    @State private var interval = 5
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("训练节奏").font(.headline)
+            Picker("图表间隔",selection:$interval) {
+                ForEach([1,5,15],id:\.self) { Text("\($0) 分钟").tag($0) }
+            }.pickerStyle(.segmented)
+            if let html = chartHTML {
+                OfflineChart(html:html).id(interval).frame(height:405)
+            } else {
+                Chart(part.beats) { b in
+                    PointMark(x:.value("时间",b.time),y:.value("次/分",b.bpm)).foregroundStyle(coral)
+                }.frame(height:160)
+            }
+            if part.beats.isEmpty { Text("未收到心率，请检查授权和佩戴情况。").font(.caption) }
+        }.card()
+    }
+    private var chartHTML: String? {
+        func asset(_ name: String, _ ext: String) -> String? {
+            guard let url = Bundle.main.url(forResource:name,withExtension:ext,subdirectory:"Charts") else { return nil }
+            return try? String(contentsOf:url,encoding:.utf8)
+        }
+        guard let template = asset("report","html"), let engine = asset("echarts.common.min","js") else { return nil }
+        let rows = report.windows(part,seconds:Double(interval*60)).map { ChartBucket($0,motion:report.strokes != nil) }
+        guard let data = try? JSONEncoder().encode(rows), let json = String(data:data,encoding:.utf8) else { return nil }
+        return template.replacingOccurrences(of:"/*DATA*/[]",with:json)
+            .replacingOccurrences(of:"/*ENGINE*/",with:engine)
+    }
+}
+
+#if os(iOS)
+private typealias ChartHost = UIViewRepresentable
+#else
+private typealias ChartHost = NSViewRepresentable
+#endif
+private struct OfflineChart: ChartHost {
+    let html: String
+    private func build() -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame:.zero,configuration:config)
+        #if os(iOS)
+        view.scrollView.isScrollEnabled = false
+        #endif
+        view.loadHTMLString(html,baseURL:nil)
+        return view
+    }
+    #if os(iOS)
+    func makeUIView(context: Context) -> WKWebView { build() }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+    #else
+    func makeNSView(context: Context) -> WKWebView { build() }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+    #endif
 }

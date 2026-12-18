@@ -6,12 +6,26 @@
 
 **开发预览版** · 需要自行签名安装。动作识别采用实验性规则，尚未用真实比赛标注数据验证。请勿把估算拍速或击球分类当作专业测量结果。
 
+## 两端入口
+
+- [iPhone 应用与报表](iPhone/README.md) · 手机端接收、查看及核对运动数据
+- [Apple Watch 采集与安装测试](AppleWatch/README.md) · 手表端录制、识别及重传
+- [Shared](Shared) · 两端共用的数据模型、统计面板、本地文件和传输逻辑
+
+请从根目录的 Rally.xcodeproj 打开完整工程。项目源码采用 [MIT 许可](LICENSE)。随包附带的 Apache ECharts 6.1.0 保留[原许可](iPhone/Charts/LICENSE)和[声明](iPhone/Charts/NOTICE)。
+
 ## 怎样记录一场球
 
 1. 把手表戴在持拍手上，确认系统中佩戴手腕及数码表冠方向正确。打开手表端开关，首次使用时授权健康和运动数据，等计时开始。
 2. 训练时可查看时长、心率、活动能量、估计挥拍和杀球数。关闭开关后结束本场。每次开关对应一条按时间排列的记录，无需手动填场次。
 3. 手表保存本地档案并尝试写入 Apple 健康。iPhone 接收文件后可离线查看报表。若手机不在身边，恢复连接后可在手表上重传，重复接收按场次 ID 覆盖。
 4. 手机端可选填场地备注，并按场地或日期查找记录。场地是整场标签，不采集 GPS。换场需要分开记录时，关闭再重新开启。
+
+## 今日数据
+
+iPhone 首页显示已接收的当日运动，可切换到运动记录。Apple Watch 可在今日和本场之间切换，结束后可查看上一场。手表录制中的数据会计入手表今日面板，手机在运动结束并收到文件后更新。
+
+两端均显示目标进度、时长、平均/最高/最低心率及十项数据卡。每日以 60 分钟为目标，3 小时 9 分钟对应 315%。按本地自然日累计时长和活动千卡，跨午夜的场次分日统计，单场记录保持完整。最大连拍不会跨场累计。缺少采样时用「—」标记。
 
 ## 报表怎么读
 
@@ -20,7 +34,7 @@
 | 视图 | 可查看内容 |
 | --- | --- |
 | 全场与每小时 | 时长、心率均值和范围、活动千卡、挥拍和杀球、正反手、上手下手、最长连拍、平均和最高估算拍速 |
-| 心率趋势 | 心率采样点与估计杀球时间线 |
+| 心率趋势 | 离线 ECharts 联动展示时段平均心率、挥拍、杀球和活动千卡 |
 | 1 / 5 / 15 分钟 | 选择时段，查看平均心率、能量、动作分布，可只看杀球 |
 | 逐拍明细 | 动作时刻、分类、估算拍速、最近心率及实际采样时间、从开场累计的活动千卡 |
 
@@ -49,14 +63,16 @@
 在项目目录运行以下命令。点击生成 3 小时 9 分钟示例，或打开模拟开关，1 秒对应 1 分钟。示例退出后清空，不读写 Apple 健康。
 
 ```sh
-swiftc Model.swift Phone.swift -o /tmp/JifengDemo
-/tmp/JifengDemo
+mkdir -p build/JifengDemo.app/Contents/MacOS build/JifengDemo.app/Contents/Resources
+cp -R iPhone/Charts build/JifengDemo.app/Contents/Resources/
+swiftc Shared/Model.swift Shared/Dashboard.swift iPhone/Phone.swift -o build/JifengDemo.app/Contents/MacOS/JifengDemo
+build/JifengDemo.app/Contents/MacOS/JifengDemo
 ```
 
 ### 测试与真机检查
 
 ```sh
-swiftc Model.swift Archive.swift Tests/main.swift -o /tmp/JifengTests
+swiftc Shared/Model.swift Shared/Archive.swift Tests/main.swift -o /tmp/JifengTests
 /tmp/JifengTests
 ```
 

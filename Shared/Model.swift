@@ -109,18 +109,32 @@ struct StrokeDetector {
     private var peak: Frame?
     private var previous = Date.distantPast
     private var samples = 0
+    private var lastFrame = Date.distantPast
+    private var armed = true
+    private var quietSince: Date?
     mutating func ingest(_ f: Frame) -> Stroke? {
-        if let first, f.time.timeIntervalSince(first) >= 0.16 { return flush() }
-        guard f.time.timeIntervalSince(previous) >= 0.36, f.g >= 1.35, f.angular >= 5 else { return nil }
+        guard f.time > lastFrame, f.g.isFinite, f.angular.isFinite else { return nil }
+        let gap = f.time.timeIntervalSince(lastFrame)
+        lastFrame = f.time
+        var completed: Stroke?
+        if let first, f.time.timeIntervalSince(first) >= 0.16 { completed = flush() }
+        // Require a quiet phase before counting another peak in a sustained rotation.
+        if gap > 0.25 { armed = true; quietSince = nil }
+        if f.angular < 4 || f.g < 0.85 {
+            if quietSince == nil { quietSince = f.time }
+            if let quietSince, f.time.timeIntervalSince(quietSince) >= 0.04 { armed = true }
+        } else { quietSince = nil }
+        guard armed, f.time.timeIntervalSince(previous) >= 0.36, f.g >= 1.35, f.angular >= 5 else { return completed }
         if first == nil { first = f.time }
         samples += 1
         if f.angular > (peak?.angular ?? 0) { peak = f }
-        return nil
+        return completed
     }
     mutating func flush() -> Stroke? {
         defer { peak = nil; first = nil; samples = 0 }
         guard samples >= 2, let p = peak, p.angular >= 7 else { return nil }
         previous = p.time
+        armed = false
         let clear = p.angular >= 12 && p.g >= 2.5 && p.down < -0.9
         let high = clear || p.down > -0.25
         return Stroke(time:p.time,forehand:p.roll >= 0,overhead:high,
@@ -166,5 +180,78 @@ extension Report {
             a = b
         }
         return result
+    }
+}
+
+// The goal is shared by phone and watch. The ring fills once, the label can exceed 100%.
+struct CourtStats {
+    static let goal: TimeInterval = 3600
+    var duration: TimeInterval = 0
+    var percent: Int { Int(duration * 100 / Self.goal) }
+    var games = 0
+    var kcal: Double?
+    var swings: Int?
+    var fastest: Double?
+    var forehand = 0, high = 0, smash = 0, clear = 0, longest = 0
+    var partialMotion = false
+    private var pulseSum = 0.0, pulseCount = 0
+    var mean: Double? { pulseCount > 0 ? pulseSum / Double(pulseCount) : nil }
+    var peak: Double?
+    var low: Double?
+    var averageSpeed: Double? {
+        guard let swings, swings > 0 else { return nil }
+        return speedSum / Double(swings)
+    }
+    private var speedSum = 0.0
+    mutating func include(_ part: Slice, motion: Bool) {
+        guard part.start < part.end else { return }
+        duration += part.end.timeIntervalSince(part.start)
+        games += 1
+        if let energy = part.kcal { kcal = (kcal ?? 0) + energy }
+        for beat in part.beats {
+            pulseSum += beat.bpm
+            pulseCount += 1
+            peak = max(peak ?? beat.bpm,beat.bpm)
+            low = min(low ?? beat.bpm,beat.bpm)
+        }
+        guard motion else { partialMotion = true; return }
+        swings = (swings ?? 0) + part.shots.count
+        for s in part.shots {
+            fastest = max(fastest ?? 0,s.speed)
+            speedSum += s.speed
+            if s.forehand { forehand += 1 }
+            if s.overhead { high += 1 }
+            if s.smash { smash += 1 }
+            if s.clear == true { clear += 1 }
+        }
+        longest = max(longest,part.longest)
+    }
+    mutating func include(_ report: Report, on date: Date, calendar: Calendar = .current) {
+        guard let day = calendar.dateInterval(of:.day,for:date) else { return }
+        let start = max(report.start,day.start), end = min(report.end,day.end)
+        guard start < end else { return }
+        include(report.slice(start,end),motion:report.strokes != nil)
+    }
+    static func single(_ slice: Slice, motion: Bool) -> Self {
+        var value = Self()
+        value.include(slice,motion:motion)
+        return value
+    }
+}
+
+extension Report {
+    // Preserve the timing of actual samples and reconcile to the workout total.
+    mutating func reconcileEnergy(samples: [Burn], total: Double?) {
+        let source = samples.isEmpty ? burns : samples
+        let sum = source.reduce(0.0) { $0 + $1.portion(start,end) }
+        guard let total, total.isFinite, total >= 0 else {
+            if sum > 0 { burns = source }
+            return
+        }
+        if sum > 0 {
+            burns = source.map { Burn(start:$0.start,end:$0.end,kcal:$0.kcal * total / sum) }
+        } else if end > start {
+            burns = [Burn(start:start,end:end,kcal:total)]
+        }
     }
 }

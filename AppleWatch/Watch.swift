@@ -6,8 +6,15 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
     private var sensor: SwingSensor?
-    @Published var shotCount: Int?
-    @Published var smashCount = 0
+    @MainActor func stats(at now: Date, today: CourtStats?) -> CourtStats {
+        var result = today ?? CourtStats()
+        guard let start else { return result }
+        let report = Report(start:start,end:now,beats:beats,burns:burns,strokes:sensor?.snapshot(stop:false))
+        if today != nil { result.include(report,on:now) }
+        else { result.include(report.total,motion:report.strokes != nil) }
+        return result
+    }
+    func motionReady(at time: Date) -> Bool { sensor?.hasRecentSample(time) == true }
     private var beats = [Beat]()
     private var burns = [Burn]()
     private var recordingID = UUID()
@@ -66,14 +73,10 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
                 recordingID = UUID()
                 let motion = SwingSensor()
                 sensor = motion
-                shotCount = nil
-                smashCount = 0
-                motion.begin { [weak self, weak motion] count, smashes in
+                motion.begin { [weak self, weak motion] in
                     DispatchQueue.main.async {
                         guard let self, let motion, self.sensor === motion else { return }
-                        self.shotCount = count >= 0 ? count : nil
-                        self.smashCount = smashes
-                        if count < 0 { self.message = "动作采集异常，心率继续记录" }
+                        self.message = "动作采集异常，心率继续记录"
                     }
                 }
                 lastCheckpoint = date
@@ -163,7 +166,10 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
         }
         if let value = b.statistics(for:health.energy)?.sumQuantity()?.doubleValue(for:.kilocalorie()) {
             let delta = value - (calories ?? 0)
-            if delta > 0 {
+            if delta < 0, let old = calories, old > 0 {
+                burns = burns.map { Burn(start:$0.start,end:$0.end,kcal:$0.kcal * value / old) }
+                calories = value
+            } else if delta > 0 {
                 burns.append(Burn(start:burns.last?.end ?? begin,end:b.endDate ?? Date(),kcal:delta))
                 calories = value
             }
@@ -195,6 +201,15 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
 @main struct RallyWatch: App {
     init() { Transfer.shared.connect() }
     @StateObject private var recorder = Recorder()
+    @State private var archive = LocalSummary()
+    @State private var syncStatus = ""
+    @State private var showToday = true
+    @State private var readError = false
+    @Environment(\.scenePhase) private var phase
+    @MainActor private func reload() async {
+        do { archive = try await LocalSummary.load(Date()); readError = false }
+        catch { readError = true }
+    }
     var body: some Scene {
         WindowGroup {
             ScrollView {
@@ -204,20 +219,40 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
                     if let date = recorder.start {
                         Text(date,style:.timer).font(.title).monospacedDigit()
                         Label("\(recorder.pulse.map { String(Int($0)) } ?? "—") 次/分",systemImage:"heart.fill").foregroundStyle(.pink)
-                        Text("\(recorder.calories.map { String(Int($0)) } ?? "—") 千卡")
-                        if let count = recorder.shotCount {
-                            Text("挥拍 \(count) · 杀球 \(recorder.smashCount)").font(.footnote).foregroundStyle(.mint)
-                        } else { Text("暂无动作数据").font(.footnote) }
-                    } else if let last = recorder.last {
-                        Text("本场 \(Int(last.duration)/60) 分 \(Int(last.duration)%60) 秒")
+                    }
+                    Text(recorder.message).font(.caption2).foregroundStyle(.secondary)
+                    if recorder.start == nil && !syncStatus.isEmpty { Text(syncStatus).font(.caption2).foregroundStyle(.mint) }
+                    if readError { Text("历史读取失败").foregroundStyle(.orange) }
+                    HStack(spacing:4) {
+                        Button("今日"){ showToday = true }.tint(showToday ? .teal : .gray)
+                        Button(recorder.start == nil ? "上场" : "本场"){ showToday = false }
+                            .tint(showToday ? .gray : .teal)
+                            .disabled(recorder.start == nil && archive.latest == nil)
+                    }.font(.caption)
+                    if recorder.start != nil {
+                        TimelineView(.periodic(from:.now,by:2)) { context in
+                            let stats = recorder.stats(at:context.date,today:showToday ? archive.today : nil)
+                            Text(recorder.motionReady(at:context.date) ? "● 动作采集中" : "等待动作信号")
+                                .font(.caption2).foregroundStyle(recorder.motionReady(at:context.date) ? Color.mint : .orange)
+                            Dashboard(stats:stats,compact:true,showGoal:showToday)
+                        }
+                    } else if !showToday, let last = archive.latest {
+                        Text("\(Int(last.duration)/60) 分 \(Int(last.duration)%60) 秒")
+                        Dashboard(stats:last,compact:true,showGoal:false)
+                    } else {
+                        Dashboard(stats:archive.today,compact:true)
                     }
                     if recorder.retry { Button("重试保存"){ recorder.persist() } }
                     else if recorder.start == nil && !recorder.busy {
                         Button("重传到手机"){ Transfer.shared.send(replay:true); recorder.message = "已请求重传，请检查手机连接" }
                     }
-                    Text(recorder.message).font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .task(id:recorder.last?.id) { await reload() }
+            .onReceive(NotificationCenter.default.publisher(for:Transfer.changed)) { syncStatus = $0.object as? String ?? "" }
+            .onChange(of:recorder.start) { if recorder.start != nil { showToday = false } }
+            .onChange(of:phase) { if phase == .active && recorder.start == nil { Transfer.shared.send(); Task { await reload() } } }
+            .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in Task { await reload() } }
         }
     }
 }
@@ -233,8 +268,8 @@ final class SwingSensor {
     private var active = false
     private var values = [Stroke]()
     private let lock = NSLock()
-    func begin(_ notify: @escaping (Int, Int) -> Void) {
-        guard motion.isDeviceMotionAvailable else { return }
+    func begin(_ notify: @escaping () -> Void) {
+        guard motion.isDeviceMotionAvailable else { notify(); return }
         queue.maxConcurrentOperationCount = 1
         active = true
         let device = WKInterfaceDevice.current()
@@ -246,19 +281,25 @@ final class SwingSensor {
             self.lock.lock()
             defer { self.lock.unlock() }
             guard self.active else { return }
-            guard let data, error == nil else { self.active = false; notify(-1,0); return }
+            guard let data, error == nil else { self.active = false; notify(); return }
             let a = data.userAcceleration, w = data.rotationRate, g = data.gravity
-            if !self.received { self.received = true; notify(0,0) }
+            self.received = true
             let frame = StrokeDetector.Frame(time:origin.addingTimeInterval(data.timestamp),
                 g:sqrt(a.x*a.x+a.y*a.y+a.z*a.z),angular:sqrt(w.x*w.x+w.y*w.y+w.z*w.z),
                 roll:w.x*direction,down:a.x*g.x+a.y*g.y+a.z*g.z)
+            self.lastSample = frame.time
             if let shot = self.detector.ingest(frame) {
                 self.values.append(shot)
-                notify(self.values.count,self.values.filter(\.smash).count)
             }
         }
     }
     private var received = false
+    private var lastSample = Date.distantPast
+    func hasRecentSample(_ now: Date) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return now.timeIntervalSince(lastSample) < 4
+    }
     func snapshot(stop: Bool) -> [Stroke]? {
         if stop { motion.stopDeviceMotionUpdates() }
         lock.lock()

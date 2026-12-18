@@ -30,12 +30,10 @@ extension Health {
                 .map { Beat(time:$0.startDate,bpm:$0.quantity.doubleValue(for:bpm)) }
             if rates.count >= live.beats.count { result.beats = rates }
         }
-        if let values = try? await samples(energy), !values.isEmpty {
-            let burns = values.map { Burn(start:$0.startDate,end:$0.endDate,kcal:$0.quantity.doubleValue(for:.kilocalorie())) }
-            let sum = burns.reduce(0.0) { $0 + $1.portion(live.start,live.end) }
-            let expected = saved.statistics(for:energy)?.sumQuantity()?.doubleValue(for:.kilocalorie()) ?? live.total.kcal ?? sum
-            if abs(sum-expected) < 0.5 || live.burns.isEmpty { result.burns = burns }
-        }
+        let values = (try? await samples(energy)) ?? []
+        let burns = values.map { Burn(start:$0.startDate,end:$0.endDate,kcal:$0.quantity.doubleValue(for:.kilocalorie())) }
+        let total = saved.statistics(for:energy)?.sumQuantity()?.doubleValue(for:.kilocalorie())
+        result.reconcileEnergy(samples:burns,total:total ?? live.total.kcal)
         return result
     }
 }
