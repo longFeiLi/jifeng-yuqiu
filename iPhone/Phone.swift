@@ -419,7 +419,7 @@ private struct TrainingSummary: View {
     private var month: MonthTotal { MonthTotal(games,date:date) }
     private let accent = Color(red:0.74,green:0.65,blue:1)
     private var summary: String {
-        "疾风羽球 · \(date.formatted(date:.abbreviated,time:.omitted))\n训练 \(stats.games) 次 · \(elapsed(stats.duration))\n本月 \(month.count) 次 · \(elapsed(month.seconds))\n平均心率 \(number(stats.mean)) BPM · \(number(stats.kcal)) 千卡\n估算挥拍 \(count(stats.swings ?? 0)) 次 · 杀球 \(count(stats.smash)) 次 · 最大连拍 \(count(stats.longest)) 次 · 最大拍速 \(number(stats.fastest)) km/h"
+        "疾风羽球 · \(date.formatted(date:.abbreviated,time:.omitted))\n训练 \(stats.games) 次 · \(elapsed(stats.duration))\n本月 \(month.count) 次 · \(elapsed(month.seconds))\n平均心率 \(number(stats.mean)) BPM · \(number(stats.kcal)) 千卡\n估算挥拍 \(count(stats.swings ?? 0)) 次 · 高远球 \(count(stats.clear)) 次 · 杀球 \(count(stats.smash)) 次 · 最大连拍 \(count(stats.longest)) 次 · 最大拍速 \(number(stats.fastest)) km/h"
     }
     private func count(_ n: Int) -> String { stats.swings == nil ? "—" : String(n) }
     var body: some View {
@@ -439,8 +439,11 @@ private struct TrainingSummary: View {
                         metric("卡路里",number(stats.kcal),"千卡")
                         metric("平均心率",number(stats.mean),"BPM")
                         metric("挥拍",count(stats.swings ?? 0),"次")
+                        metric("高远球",count(stats.clear),"次")
                         metric("杀球",count(stats.smash),"次")
                         metric("最大拍速",number(stats.fastest),"km/h")
+                        metric("最高心率",number(stats.peak),"BPM")
+                        metric("最低心率",number(stats.low),"BPM")
                     }
                     Text("表现指数").font(.title3.bold())
                     Radar(scores:stats.performance).frame(height:266)
