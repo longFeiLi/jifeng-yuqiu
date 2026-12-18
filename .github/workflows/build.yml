@@ -15,6 +15,7 @@ jobs:
           persist-credentials: false
       - name: Report tests
         run: |
+          python3 Tests/check_project.py
           swiftc Shared/Model.swift Shared/Archive.swift Tests/main.swift -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
       - name: Build Apple Watch and iPhone without signing
