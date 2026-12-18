@@ -255,3 +255,26 @@ extension Report {
         }
     }
 }
+
+extension CourtStats {
+    var performance: [Double?] {
+        let minutes = duration / 60
+        guard minutes > 0 else { return Array(repeating:nil,count:5) }
+        let n = Double(swings ?? 0)
+        let attack: Double? = n > 0 ? Double(smash) / n * 500 : nil
+        return [fastest, swings.map { Double($0) / minutes * 10 }, minutes / 1.2,
+                swings.map { _ in Double(longest) * 5 }, attack].map { $0.map { min(100,max(0,$0)) } }
+    }
+}
+
+struct MonthTotal {
+    var count = 0
+    var seconds = 0.0
+    init(_ games: [Game], date: Date, calendar: Calendar = .current) {
+        guard let month = calendar.dateInterval(of:.month,for:date) else { return }
+        for g in games {
+            let duration = min(month.end,g.end).timeIntervalSince(max(month.start,g.start))
+            if duration > 0 { count += 1; seconds += duration }
+        }
+    }
+}

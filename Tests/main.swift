@@ -107,3 +107,11 @@ assert(files.count == 1 && phone.report.total.shots.count == full.shots.count &&
 try FileManager.default.removeItem(at:tmp)
 try FileManager.default.removeItem(at:Archive.url(match.id))
 print("PASS: reject mismatched ID, repeat delivery, disk readback")
+let march = Calendar.current.date(from:DateComponents(year:2026,month:3,day:1))!
+let crossing = Game(id:UUID(),start:march.addingTimeInterval(-120),end:march.addingTimeInterval(180),duration:300,energy:nil)
+let marchTotal = MonthTotal([crossing],date:march)
+assert(marchTotal.count == 1 && marchTotal.seconds == 180)
+assert(MonthTotal([crossing],date:march.addingTimeInterval(-1)).seconds == 120)
+assert(CourtStats().performance.allSatisfy { $0 == nil })
+assert(stats.performance.compactMap{$0}.count == 5 && stats.performance.compactMap{$0}.allSatisfy{ (0...100).contains($0) })
+print("PASS: month boundary, empty and populated radar")

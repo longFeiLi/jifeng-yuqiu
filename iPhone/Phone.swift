@@ -107,6 +107,21 @@ struct History: View {
                     }.card()
                     #endif
                     if !error.isEmpty { Text(error).foregroundStyle(coral) }
+                    NavigationLink {
+                        TrainingSummary(games:games)
+                    } label: {
+                        HStack {
+                            Image(systemName:"figure.badminton").font(.title)
+                            VStack(alignment:.leading,spacing:5) {
+                                Text("训练汇总").font(.headline)
+                                let month = MonthTotal(games,date:Date())
+                                Text("本月 \(month.count) 次  ·  \(elapsed(month.seconds))").font(.subheadline.monospacedDigit())
+                            }
+                            Spacer()
+                            Image(systemName:"chevron.right")
+                        }.padding(18).foregroundStyle(.white)
+                         .background(LinearGradient(colors:[Color.indigo,Color(red:0.14,green:0.08,blue:0.25)],startPoint:.trailing,endPoint:.leading),in:RoundedRectangle(cornerRadius:20))
+                    }.buttonStyle(.plain)
                     if !history {
                         HStack {
                             Text(Date.now.formatted(.dateTime.month().day().weekday())).font(.headline)
@@ -393,4 +408,151 @@ private struct OfflineChart: ChartHost {
     func makeNSView(context: Context) -> WKWebView { build() }
     func updateNSView(_ view: WKWebView, context: Context) {}
     #endif
+}
+
+private struct TrainingSummary: View {
+    let games: [Game]
+    @State private var date = Date()
+    @State private var stats = CourtStats()
+    @State private var error = false
+    @State private var loading = true
+    private var month: MonthTotal { MonthTotal(games,date:date) }
+    private let accent = Color(red:0.74,green:0.65,blue:1)
+    private var summary: String {
+        "疾风羽球 · \(date.formatted(date:.abbreviated,time:.omitted))\n训练 \(stats.games) 次 · \(elapsed(stats.duration))\n本月 \(month.count) 次 · \(elapsed(month.seconds))\n平均心率 \(number(stats.mean)) BPM · \(number(stats.kcal)) 千卡\n估算挥拍 \(count(stats.swings ?? 0)) 次 · 杀球 \(count(stats.smash)) 次 · 最大连拍 \(count(stats.longest)) 次 · 最大拍速 \(number(stats.fastest)) km/h"
+    }
+    private func count(_ n: Int) -> String { stats.swings == nil ? "—" : String(n) }
+    var body: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:22) {
+                HStack {
+                    DatePicker("日期",selection:$date,in:...Date(),displayedComponents:.date).labelsHidden()
+                    Spacer()
+                    if !loading && !error { ShareLink(item:summary) { Label("分享",systemImage:"square.and.arrow.up") } }
+                }.tint(accent)
+                if error { Text("无法读取运动记录，请返回刷新") }
+                else if loading { ProgressView() }
+                else {
+                    header
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:3),alignment:.leading,spacing:22) {
+                        metric("最大连拍",count(stats.longest),"次")
+                        metric("卡路里",number(stats.kcal),"千卡")
+                        metric("平均心率",number(stats.mean),"BPM")
+                        metric("挥拍",count(stats.swings ?? 0),"次")
+                        metric("杀球",count(stats.smash),"次")
+                        metric("最大拍速",number(stats.fastest),"km/h")
+                    }
+                    Text("表现指数").font(.title3.bold())
+                    Radar(scores:stats.performance).frame(height:266)
+                    DisclosureGroup("指数怎么算？") {
+                        Text("五项均为自定义参考分，按完成比例计算，最高 100 分。爆发对应最大估算拍速 100 km/h，活跃对应每分钟 10 次挥拍，耐力对应训练 120 分钟，对抗对应最大连拍 20 次，进攻对应杀球占比 20%。缺少指标时不绘制多边形。").font(.footnote)
+                    }.tint(accent)
+                    Text("击球分布").font(.title3.bold())
+                    distribution("正手","反手",stats.forehand)
+                    distribution("上手球","下手球",stats.high)
+                    Text("高远球 \(count(stats.clear)) 次   ·   杀球 \(count(stats.smash)) 次").font(.callout)
+                    Text("动作和拍速为估算。— 表示无数据。").font(.footnote).foregroundStyle(.secondary)
+                }
+            }.padding(20)
+        }.background(LinearGradient(colors:[Color(red:0.22,green:0.14,blue:0.36),.black,.black],startPoint:.topTrailing,endPoint:.bottomLeading).ignoresSafeArea())
+            .foregroundStyle(.white).environment(\.colorScheme,.dark).navigationTitle("训练汇总")
+            .task(id:date) {
+                loading = true
+                error = false
+                let day = date
+                #if os(macOS)
+                var value = CourtStats()
+                for g in games { value.include(Demo.report(g.start,g.end,[g]),on:day) }
+                stats = value
+                #else
+                do {
+                    let result = try await LocalSummary.load(day)
+                    guard !Task.isCancelled else { return }
+                    stats = result.today
+                } catch { if !Task.isCancelled { self.error = true } }
+                #endif
+                if !Task.isCancelled { loading = false }
+            }
+    }
+    private var header: some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack {
+                VStack(alignment:.leading) {
+                    let seconds = Int(stats.duration)
+                    HStack(alignment:.firstTextBaseline,spacing:6) {
+                        Text("\(seconds/60)").font(.system(size:62,weight:.bold,design:.rounded))
+                        Text("分")
+                        Text("\(seconds%60)").font(.title.bold())
+                        Text("秒")
+                    }.lineLimit(1).minimumScaleFactor(0.5)
+                    Text("\(stats.games) 次训练").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName:"figure.badminton").font(.system(size:72)).foregroundStyle(accent.opacity(0.45))
+            }
+            Text("本月已训练 \(month.count) 次").font(.headline).foregroundStyle(accent).padding(.top,12)
+            Text("本月累计 \(Int(month.seconds)/3600) 小时 \(Int(month.seconds)/60%60) 分").foregroundStyle(.secondary)
+        }
+    }
+    private func metric(_ label:String,_ value:String,_ unit:String) -> some View {
+        VStack(alignment:.leading,spacing:4) {
+            HStack(alignment:.firstTextBaseline,spacing:4) {
+                Text(value).font(.title2.bold())
+                Text(unit).font(.caption)
+            }
+            Text(label).font(.subheadline).foregroundStyle(.secondary)
+        }.frame(maxWidth:.infinity,alignment:.leading).lineLimit(1).minimumScaleFactor(0.65)
+    }
+    private func distribution(_ left:String,_ right:String,_ n:Int) -> some View {
+        let total = stats.swings ?? 0
+        return VStack(spacing:10) {
+            HStack {
+                Text("● \(left)  \(count(n))").foregroundStyle(Color.cyan)
+                Spacer()
+                Text("\(right)  \(count(total-n)) ●").foregroundStyle(Color.orange)
+            }.font(.callout)
+            GeometryReader { geo in
+                ZStack(alignment:.leading) {
+                    Rectangle().fill(total > 0 ? Color.orange : Color.gray.opacity(0.3))
+                    Rectangle().fill(Color.cyan).frame(width:geo.size.width*CGFloat(n)/CGFloat(max(1,total)))
+                }.clipShape(Capsule())
+            }.frame(height:10)
+        }
+    }
+}
+
+private struct Radar: View {
+    let scores:[Double?]
+    private let labels = ["爆发","活跃","耐力","对抗","进攻"]
+    var body: some View {
+        GeometryReader { geo in
+            let center = CGPoint(x:geo.size.width/2,y:geo.size.height/2)
+            let radius = min(center.x-38,center.y-34)
+            ZStack {
+                ForEach(1...5,id:\.self) { ring in
+                    Circle().stroke(.white.opacity(0.22),style:StrokeStyle(lineWidth:1,dash:[4,4]))
+                        .frame(width:radius*2*CGFloat(ring)/5).position(center)
+                }
+                Path { path in
+                    for i in 0..<5 { path.move(to:center); path.addLine(to:point(center,i,radius)) }
+                }.stroke(.white.opacity(0.2))
+                if scores.compactMap({$0}).count == 5 {
+                    let polygon = Path { path in
+                        path.addLines((0..<5).map { point(center,$0,radius*CGFloat(scores[$0] ?? 0)/100) })
+                        path.closeSubpath()
+                    }
+                    polygon.fill(.purple.opacity(0.42))
+                    polygon.stroke(Color(red:0.79,green:0.69,blue:1),lineWidth:2)
+                } else { Text("暂无完整数据").font(.caption) }
+                ForEach(0..<5,id:\.self) { i in
+                    Text(labels[i]+"\n"+number(scores[i])).font(.caption.bold()).multilineTextAlignment(.center)
+                        .position(point(center,i,radius+21))
+                }
+            }
+        }
+    }
+    private func point(_ c:CGPoint,_ i:Int,_ r:CGFloat) -> CGPoint {
+        let angle = CGFloat(i)*2*CGFloat.pi/5
+        return CGPoint(x:c.x+r*sin(angle),y:c.y-r*cos(angle))
+    }
 }
