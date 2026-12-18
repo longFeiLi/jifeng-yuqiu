@@ -3,11 +3,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner
+        type: choice
+        options: [macos-15-intel, macos-latest]
+        default: macos-15-intel
 permissions:
   contents: read
 jobs:
   apple:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
