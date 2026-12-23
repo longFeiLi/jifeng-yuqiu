@@ -22,7 +22,7 @@ buildSettings = {
 SWIFT_VERSION = "5.0";
 CLANG_ENABLE_MODULES = "YES";
 CODE_SIGN_STYLE = "Automatic";
-RALLY_ID = "com.example.jifengyuqiu";
+RALLY_ID = "com.longfeili.jifengyuqiu.localc6f053d3";
 SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 };
 };
@@ -33,7 +33,7 @@ buildSettings = {
 SWIFT_VERSION = "5.0";
 CLANG_ENABLE_MODULES = "YES";
 CODE_SIGN_STYLE = "Automatic";
-RALLY_ID = "com.example.jifengyuqiu";
+RALLY_ID = "com.longfeili.jifengyuqiu.localc6f053d3";
 SWIFT_OPTIMIZATION_LEVEL = "-O";
 };
 };
