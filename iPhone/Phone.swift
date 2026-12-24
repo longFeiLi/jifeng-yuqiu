@@ -1,5 +1,6 @@
 import SwiftUI
 import Charts
+import UniformTypeIdentifiers
 
 private let ink = Color(red:0.08,green:0.18,blue:0.24)
 private let teal = Color(red:0,green:0.44,blue:0.44)
@@ -26,7 +27,7 @@ func clock(_ d: Date) -> String { d.formatted(.dateTime.hour(.twoDigits(amPM:.om
     }
     var body: some Scene {
         WindowGroup {
-            History().foregroundStyle(ink).tint(teal).preferredColorScheme(.light)
+            PhoneTabs().foregroundStyle(ink).tint(teal).preferredColorScheme(.light)
                 .environment(\.locale,Locale(identifier:"zh_CN"))
                 #if os(macOS)
                 .frame(minWidth:410,idealWidth:470,minHeight:640,idealHeight:820)
@@ -35,8 +36,20 @@ func clock(_ d: Date) -> String { d.formatted(.dateTime.hour(.twoDigits(amPM:.om
     }
 }
 
+struct PhoneTabs: View {
+    var body: some View {
+        TabView {
+            History().tabItem { Label("今日",systemImage:"chart.bar.fill") }
+            History(history:true).tabItem { Label("记录",systemImage:"list.bullet.rectangle") }
+            BackupView().tabItem { Label("导入导出",systemImage:"square.and.arrow.up.on.square") }
+        }
+    }
+}
+
 struct History: View {
+    init(history: Bool = false) { _history = State(initialValue:history) }
     @State private var today = CourtStats()
+    @State private var sessions = [UUID:CourtStats]()
     @State private var history = false
     @State private var query = ""
     @State private var courts = [UUID:String]()
@@ -58,6 +71,7 @@ struct History: View {
     func add(_ length: Double) {
         let now = Date()
         let game = Game(id:UUID(),start:now.addingTimeInterval(-length),end:now,duration:length,energy:length/11.25)
+        sessions[game.id] = CourtStats.single(Demo.report(game.start,game.end,[game]).total,motion:true)
         games.insert(game,at:0)
         today.include(Demo.report(game.start,game.end,[game]),on:now)
         history = false
@@ -73,6 +87,7 @@ struct History: View {
             guard token == refreshID else { return }
             games = summary.games
             today = summary.today
+            sessions = summary.sessions
             courts = Dictionary(uniqueKeysWithValues:games.map { ($0.id,Archive.court($0.id)) })
             error = ""
         } catch { if refreshID == token { self.error = error.localizedDescription } }
@@ -84,10 +99,6 @@ struct History: View {
                 VStack(alignment:.leading,spacing:16) {
                     Label("疾风羽球   /   RALLY",systemImage:"figure.badminton").font(.headline).foregroundStyle(teal)
                     HStack {
-                        Picker("报表",selection:$history) {
-                            Text("今日数据").tag(false)
-                            Text("运动记录").tag(true)
-                        }.pickerStyle(.segmented)
                         Spacer()
                         #if os(iOS)
                         if loading { ProgressView() }
@@ -136,7 +147,7 @@ struct History: View {
                     if games.isEmpty && !loading {
                         VStack(alignment:.leading,spacing:10) {
                             Text("还没有可见的场次").font(.headline)
-                            Text("打开手表上的开关，打完球后关闭。每次开关对应一条记录。")
+                            Text("在手表上点击开始训练，打完球后点击结束并保存。每场训练对应一条记录。")
                             #if os(iOS)
                             Text("已记录？请等待手表传输，或在手表上点重传。报表仅存本机。").font(.footnote)
                             #endif
@@ -162,6 +173,19 @@ struct History: View {
                                         Spacer()
                                         Text(number(game.energy)+" 千卡")
                                     }
+                                    if let stats = sessions[game.id] {
+                                        HStack(spacing:12) {
+                                            Label(stats.swings.map(String.init) ?? "—",systemImage:"tennis.racket")
+                                                .accessibilityLabel("挥拍 \(stats.swings.map(String.init) ?? "无数据") 次")
+                                            Label(stats.swings == nil ? "—" : String(stats.smash),systemImage:"figure.badminton")
+                                                .foregroundStyle(coral)
+                                                .accessibilityLabel("杀球 \(stats.swings == nil ? "无数据" : String(stats.smash)) 次")
+                                            Spacer(minLength:0)
+                                            Text(number(stats.fastest)+" km/h")
+                                        }.font(.subheadline.monospacedDigit())
+                                        Text("挥拍 · 杀球 · 最大拍速（估算）").font(.caption).foregroundStyle(.secondary)
+                                    }
+
                                 }.card()
                             }.buttonStyle(.plain)
                         }
@@ -557,5 +581,86 @@ private struct Radar: View {
     private func point(_ c:CGPoint,_ i:Int,_ r:CGFloat) -> CGPoint {
         let angle = CGFloat(i)*2*CGFloat.pi/5
         return CGPoint(x:c.x+r*sin(angle),y:c.y-r*cos(angle))
+    }
+}
+
+private struct TrainingBackup: Codable {
+    var version = 1
+    var recordings: [Recording]
+    var courts: [String:String]
+}
+
+private struct BackupDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+    init(data: Data = Data()) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.data = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents:data)
+    }
+}
+
+private struct BackupView: View {
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var document = BackupDocument()
+    @State private var message = ""
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("训练数据") {
+                    Button("导入训练记录",systemImage:"square.and.arrow.down") { importing = true }
+                    Button("导出全部记录",systemImage:"square.and.arrow.up") {
+                        do {
+                            let recordings = try Archive.files().map { try Archive.read($0) }
+                            let courts = Dictionary(uniqueKeysWithValues:recordings.map { ($0.game.id.uuidString,Archive.court($0.game.id)) })
+                            document = BackupDocument(data:try JSONEncoder().encode(TrainingBackup(recordings:recordings,courts:courts)))
+                            exporting = true
+                        } catch { message = "导出失败：" + error.localizedDescription }
+                    }
+                }
+                Section {
+                    Text("包含每场训练的心率、活动热量、逐拍识别结果、估算拍速和场地备注。可用于备份或导入模拟器；重复场次自动跳过。")
+                    Text("手表结束并保存后自动同步。导入文件不会写入 Apple 健康。")
+                }.font(.footnote).foregroundStyle(.secondary)
+                if !message.isEmpty { Section { Text(message) } }
+            }.navigationTitle("导入导出")
+            .fileImporter(isPresented:$importing,allowedContentTypes:[.json]) { result in
+                do {
+                    let url = try result.get()
+                    let granted = url.startAccessingSecurityScopedResource()
+                    defer { if granted { url.stopAccessingSecurityScopedResource() } }
+                    let data = try Data(contentsOf:url)
+                    let backup: TrainingBackup
+                    if let value = try? JSONDecoder().decode(TrainingBackup.self,from:data) { backup = value }
+                    else { backup = TrainingBackup(recordings:[try JSONDecoder().decode(Recording.self,from:data)],courts:[:]) }
+                    guard backup.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
+                    for r in backup.recordings {
+                        guard r.game.start < r.game.end, r.game.start == r.report.start,
+                              r.game.end == r.report.end, r.game.duration.isFinite, r.game.duration > 0 else {
+                            throw CocoaError(.fileReadCorruptFile)
+                        }
+                    }
+                    var added = 0, skipped = 0
+                    for r in backup.recordings {
+                        if FileManager.default.fileExists(atPath:try Archive.url(r.game.id).path) { skipped += 1; continue }
+                        try Archive.save(r)
+                        added += 1
+                        if let court = backup.courts[r.game.id.uuidString] { try Archive.setCourt(r.game.id,court) }
+                    }
+                    message = "已导入 \(added) 场，跳过重复 \(skipped) 场"
+                    NotificationCenter.default.post(name:Transfer.changed,object:nil)
+                } catch { message = "导入未完成：" + error.localizedDescription }
+            }
+            .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"疾风羽球训练备份") { result in
+                switch result {
+                case .success: message = "备份已导出"
+                case .failure(let error): message = "导出失败：" + error.localizedDescription
+                }
+            }
+        }
     }
 }

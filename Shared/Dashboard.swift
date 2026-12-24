@@ -45,10 +45,10 @@ struct Dashboard: View {
                 heart("最低心率",stats.low)
             }.padding(.vertical,compact ? 7 : 14).background(surface,in:RoundedRectangle(cornerRadius:compact ? 12 : 20))
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:compact ? 5 : 11),count:2),spacing:compact ? 5 : 11) {
+                tile("杀球","figure.badminton",.orange,count(stats.smash))
                 tile("卡路里","flame.fill",.purple,number(stats.kcal),"千卡")
                 tile("挥拍","tennis.racket",.teal,count(stats.swings ?? 0))
                 tile("最大拍速","bolt.fill",.green,number(stats.fastest),"km/h")
-                tile("杀球","figure.badminton",.orange,count(stats.smash))
                 tile("高远球","arrow.up.forward",.cyan,count(stats.clear))
                 tile("最大连拍","infinity",.pink,count(stats.longest))
                 tile("正手","arrow.turn.up.right",.blue,count(stats.forehand))

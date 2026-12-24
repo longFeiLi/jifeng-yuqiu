@@ -82,7 +82,7 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
                 lastCheckpoint = date
                 start = date
                 last = nil
-                message = "关闭开关结束并保存"
+                message = "点击结束并保存完成本场训练"
                 busy = false
             } catch { reset(error.localizedDescription) }
         }
@@ -201,59 +201,91 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
 @main struct RallyWatch: App {
     init() { Transfer.shared.connect() }
     @StateObject private var recorder = Recorder()
-    @State private var archive = LocalSummary()
     @State private var syncStatus = ""
-    @State private var showToday = true
-    @State private var readError = false
+    @State private var page = 2
     @Environment(\.scenePhase) private var phase
-    @MainActor private func reload() async {
-        do { archive = try await LocalSummary.load(Date()); readError = false }
-        catch { readError = true }
-    }
     var body: some Scene {
         WindowGroup {
-            ScrollView {
-                VStack(spacing:7) {
-                    Toggle("羽毛球",isOn:Binding(get:{ recorder.start != nil },set:{ recorder.toggle($0) }))
-                        .disabled(recorder.busy || recorder.retry).tint(.mint)
-                    if let date = recorder.start {
-                        Text(date,style:.timer).font(.title).monospacedDigit()
-                        Label("\(recorder.pulse.map { String(Int($0)) } ?? "—") 次/分",systemImage:"heart.fill").foregroundStyle(.pink)
-                    }
-                    Text(recorder.message).font(.caption2).foregroundStyle(.secondary)
-                    if recorder.start == nil && !syncStatus.isEmpty { Text(syncStatus).font(.caption2).foregroundStyle(.mint) }
-                    if readError { Text("历史读取失败").foregroundStyle(.orange) }
-                    HStack(spacing:4) {
-                        Button("今日"){ showToday = true }.tint(showToday ? .teal : .gray)
-                        Button(recorder.start == nil ? "上场" : "本场"){ showToday = false }
-                            .tint(showToday ? .gray : .teal)
-                            .disabled(recorder.start == nil && archive.latest == nil)
-                    }.font(.caption)
-                    if recorder.start != nil {
-                        TimelineView(.periodic(from:.now,by:2)) { context in
-                            let stats = recorder.stats(at:context.date,today:showToday ? archive.today : nil)
-                            Text(recorder.motionReady(at:context.date) ? "● 动作采集中" : "等待动作信号")
-                                .font(.caption2).foregroundStyle(recorder.motionReady(at:context.date) ? Color.mint : .orange)
-                            Dashboard(stats:stats,compact:true,showGoal:showToday)
-                        }
-                    } else if !showToday, let last = archive.latest {
-                        Text("\(Int(last.duration)/60) 分 \(Int(last.duration)%60) 秒")
-                        Dashboard(stats:last,compact:true,showGoal:false)
-                    } else {
-                        Dashboard(stats:archive.today,compact:true)
-                    }
-                    if recorder.retry { Button("重试保存"){ recorder.persist() } }
-                    else if recorder.start == nil && !recorder.busy {
-                        Button("重传到手机"){ Transfer.shared.send(replay:true); recorder.message = "已请求重传，请检查手机连接" }
-                    }
+            GeometryReader { geometry in
+                TimelineView(.periodic(from:.now,by:1)) { context in
+                    let active = recorder.start != nil
+                    let stats = recorder.stats(at:context.date,today:nil)
+                    TabView(selection:$page) {
+                        WatchLiveMetrics(start:recorder.start,now:context.date,
+                                         pulse:recorder.pulse,calories:recorder.calories,stats:stats).tag(0)
+                        ScrollView { Dashboard(stats:stats,compact:true,showGoal:false) }.tag(1)
+                        VStack(spacing:14) {
+                            if recorder.retry {
+                                action("arrow.clockwise",label:"重试保存",color:.orange) { recorder.persist() }
+                                Text("重试保存").font(.caption)
+                            } else {
+                                action(active ? "stop.fill" : "play.fill",label:active ? "结束并保存" : "开始训练",
+                                       color:active ? .orange : .mint) { recorder.toggle(!active) }
+                                Text(active ? "结束并保存" : "开始训练").font(.caption)
+                            }
+                            if !active && !recorder.busy && !recorder.retry {
+                                action("arrow.triangle.2.circlepath",label:"同步到手机",color:.teal) {
+                                    Transfer.shared.send(replay:true)
+                                }
+                            }
+                            if recorder.busy { ProgressView() }
+                            if !active { Text(recorder.message).font(.caption2).foregroundStyle(.secondary) }
+                        }.tag(2)
+                    }.tabViewStyle(.page(indexDisplayMode:.always))
+                        .frame(width:geometry.size.width,height:geometry.size.height)
                 }
             }
-            .task(id:recorder.last?.id) { await reload() }
+            .onChange(of:recorder.start) { page = recorder.start == nil ? 2 : 0 }
             .onReceive(NotificationCenter.default.publisher(for:Transfer.changed)) { syncStatus = $0.object as? String ?? "" }
-            .onChange(of:recorder.start) { if recorder.start != nil { showToday = false } }
-            .onChange(of:phase) { if phase == .active && recorder.start == nil { Transfer.shared.send(); Task { await reload() } } }
-            .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in Task { await reload() } }
+            .onChange(of:phase) { if phase == .active && recorder.start == nil { Transfer.shared.send() } }
         }
+    }
+    private func action(_ icon: String,label: String,color: Color,perform: @escaping () -> Void) -> some View {
+        Button(action:perform) {
+            Image(systemName:icon).font(.system(size:18,weight:.semibold))
+                .frame(width:44,height:44)
+        }.buttonStyle(.plain).foregroundStyle(color)
+            .background(color.opacity(0.18),in:Circle())
+            .disabled(recorder.busy).accessibilityLabel(label)
+    }
+}
+
+private struct WatchLiveMetrics: View {
+    let start: Date?
+    let now: Date
+    let pulse: Double?
+    let calories: Double?
+    let stats: CourtStats
+    private var duration: String {
+        let seconds = start.map { max(0,Int(now.timeIntervalSince($0))) } ?? 0
+        return seconds >= 3600
+            ? String(format:"%d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60)
+            : String(format:"%02d:%02d",seconds/60,seconds%60)
+    }
+    private func number(_ value: Double?) -> String {
+        value.map { String(Int($0.rounded())) } ?? "—"
+    }
+    var body: some View {
+        VStack(spacing:5) {
+            HStack(spacing:5) {
+                metric("用时","timer",duration,"",.mint)
+                metric("心率","heart.fill",number(pulse),"次/分",.pink)
+            }
+            HStack(spacing:5) {
+                metric("热量","flame.fill",number(calories),"千卡",.purple)
+                metric("估算杀球","figure.badminton",stats.swings == nil ? "—" : String(stats.smash),"次",.orange)
+            }
+        }
+    }
+    private func metric(_ title: String,_ icon: String,_ value: String,_ unit: String,_ color: Color) -> some View {
+        VStack(spacing:3) {
+            Image(systemName:icon).font(.system(size:12)).foregroundStyle(color)
+            Text(value).font(.system(size:23,weight:.semibold,design:.rounded))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
+            Text(unit.isEmpty ? title : unit).font(.system(size:9)).foregroundStyle(.secondary)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).padding(.vertical,4)
+            .background(Color.white.opacity(0.08),in:RoundedRectangle(cornerRadius:13))
+            .accessibilityElement(children:.ignore).accessibilityLabel("\(title) \(value) \(unit)")
     }
 }
 

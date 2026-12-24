@@ -70,6 +70,7 @@ struct LocalSummary {
     var games = [Game]()
     var today = CourtStats()
     var latest: CourtStats?
+    var sessions = [UUID:CourtStats]()
     static func load(_ date: Date) async throws -> LocalSummary {
         try await Task.detached(priority:.userInitiated) {
             var result = LocalSummary()
@@ -77,6 +78,7 @@ struct LocalSummary {
             for file in try Archive.files() {
                 let recording = try Archive.read(file)
                 result.games.append(recording.game)
+                result.sessions[recording.game.id] = CourtStats.single(recording.report.total,motion:recording.report.strokes != nil)
                 result.today.include(recording.report,on:date)
                 if recording.game.end > last {
                     last = recording.game.end
