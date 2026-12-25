@@ -64,8 +64,8 @@ iPhone 首页显示已接收的当日运动，可切换到运动记录。Apple W
 
 ```sh
 mkdir -p build/JifengDemo.app/Contents/MacOS build/JifengDemo.app/Contents/Resources
-cp -R iPhone/Charts build/JifengDemo.app/Contents/Resources/
-swiftc Shared/Model.swift Shared/Dashboard.swift iPhone/Phone.swift -o build/JifengDemo.app/Contents/MacOS/JifengDemo
+cp -R iPhone/Charts iPhone/Rotation build/JifengDemo.app/Contents/Resources/
+swiftc Shared/Model.swift Shared/Dashboard.swift Shared/Archive.swift iPhone/Phone.swift iPhone/Rotation.swift -o build/JifengDemo.app/Contents/MacOS/JifengDemo
 build/JifengDemo.app/Contents/MacOS/JifengDemo
 ```
 

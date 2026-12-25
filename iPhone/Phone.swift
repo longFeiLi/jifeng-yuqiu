@@ -41,6 +41,7 @@ struct PhoneTabs: View {
         TabView {
             History().tabItem { Label("今日",systemImage:"chart.bar.fill") }
             History(history:true).tabItem { Label("记录",systemImage:"list.bullet.rectangle") }
+            RotationHome().tabItem { Label("轮转",systemImage:"arrow.triangle.2.circlepath") }
             BackupView().tabItem { Label("导入导出",systemImage:"square.and.arrow.up.on.square") }
         }
     }
@@ -652,7 +653,9 @@ private struct BackupView: View {
                         if let court = backup.courts[r.game.id.uuidString] { try Archive.setCourt(r.game.id,court) }
                     }
                     message = "已导入 \(added) 场，跳过重复 \(skipped) 场"
+                    #if os(iOS)
                     NotificationCenter.default.post(name:Transfer.changed,object:nil)
+                    #endif
                 } catch { message = "导入未完成：" + error.localizedDescription }
             }
             .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"疾风羽球训练备份") { result in

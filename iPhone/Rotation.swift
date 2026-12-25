@@ -1,0 +1,424 @@
+import SwiftUI
+import JavaScriptCore
+
+enum DrawMode: String, Codable, CaseIterable {
+    case singles, rotation, fixed = "fixed_team", ab = "ab_group", mixed = "mixed_match"
+    var label: String {
+        switch self {
+        case .singles: return "单打轮转"
+        case .rotation: return "多人轮转"
+        case .fixed: return "固定搭档"
+        case .ab: return "AB 对位赛"
+        case .mixed: return "A+B 匹配赛"
+        }
+    }
+}
+
+struct DrawPlayer: Codable {
+    var name, gender, group: String
+}
+
+struct DrawRules: Codable {
+    var mode = DrawMode.rotation
+    var courts = ["1"]
+    var players = [DrawPlayer]()
+    var rotationBatchCount: Int? = 2
+    var fixedTeamScheduleType = "single"
+    var avoidMaleVsFemale = true
+    var preferMixedDoubles = true
+    var preferNewPartner = true
+    var preferNewOpponent = true
+
+    static func parse(_ input: String) -> [String] {
+        input.replacingOccurrences(of:"(?m)^[ \\t]*[0-9]+、[ \\t]*",with:"",options:.regularExpression)
+            .components(separatedBy:CharacterSet(charactersIn:"\n\r,，、;；"))
+            .map { $0.replacingOccurrences(of:"^\\s*[0-9]+[.．、)）]\\s*",with:"",options:.regularExpression).trimmingCharacters(in:.whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    mutating func roster(_ first: String, _ second: String) throws {
+        let a = Self.parse(first), b = Self.parse(second)
+        var rows = [(String,String)]()
+        switch mode {
+        case .fixed:
+            for line in first.split(whereSeparator:{$0.isNewline}) {
+                let pair = line.components(separatedBy:CharacterSet.whitespaces.union(CharacterSet(charactersIn:"/／+、,，"))).filter{!$0.isEmpty}
+                guard pair.count == 2 else { throw DrawError("每行填写一对固定搭档，用空格隔开") }
+                rows += pair.map { ($0,"") }
+            }
+            if fixedTeamScheduleType == "group_knockout" {
+                guard rows.count >= 8 else { throw DrawError("小组淘汰赛至少需要 4 队") }
+                rotationBatchCount = nil
+            }
+        case .ab:
+            guard a.count >= 2 && a.count == b.count else { throw DrawError("A、B 两组各至少 2 人，人数要相等") }
+            rows = a.map{($0,"A")} + b.map{($0,"B")}
+        case .mixed:
+            guard min(a.count,b.count) >= 2 else { throw DrawError("混双至少需要 2 男 2 女") }
+            rows = a.map{($0,"男")} + b.map{($0,"女")}
+        default: rows = a.map{($0,"")}
+        }
+        let minimum = mode == .singles ? 2 : 4
+        guard rows.count >= minimum else { throw DrawError("至少需要 \\(minimum) 人") }
+        guard rows.count <= 100 else { throw DrawError("名单最多 100 人") }
+        players = rows.map { raw, group in
+            let suffix = raw.hasSuffix(" 女") || raw.hasSuffix(" 男")
+            let name = (suffix ? String(raw.dropLast(2)) : raw).trimmingCharacters(in:.whitespaces)
+            let female = group == "女" || (group != "男" && raw.hasSuffix(" 女"))
+            return DrawPlayer(name:name,gender:female ? "female":"male",group:group)
+        }
+        guard Set(players.map(\.name)).count == players.count else { throw DrawError("名单有重名，请加后缀区分") }
+    }
+
+    func schedule(source: String) throws -> [DrawMatch] {
+        guard let context = JSContext() else { throw DrawError("排阵引擎未启动") }
+        context.evaluateScript(source)
+        let input = String(decoding:try JSONEncoder().encode(self),as:UTF8.self)
+        let output = context.objectForKeyedSubscript("localSchedule")?.call(withArguments:[input])
+        if let error = context.exception { throw DrawError(error.toString() ?? "排阵失败") }
+        guard let json = output?.toString() else { throw DrawError("未生成对阵") }
+        var matches = try JSONDecoder().decode([DrawMatch].self,from:Data(json.utf8))
+        if mode == .fixed && fixedTeamScheduleType == "group_knockout" {
+            matches.removeAll { !$0.stage.hasPrefix("group_") }
+            let half = players.count / 4
+            let rest = players.count / 2 - half
+            let expected = half * (half-1)/2 + rest * (rest-1)/2
+            guard matches.count == expected else {
+                throw DrawError("小组赛超过排阵上限，请减少队伍")
+            }
+        }
+        return matches
+    }
+}
+
+struct DrawError: LocalizedError {
+    let errorDescription: String?
+    init(_ text: String) { errorDescription = text }
+}
+struct DrawMatch: Codable {
+    var round: Int
+    var court: String
+    var left,right: [Int]
+    var stage: String
+    var scores: [Int]?
+    var finished: Bool?
+    var done: Bool { finished == true }
+    var score: [Int] { scores ?? [0,0] }
+    var winner: [Int] { score[0] > score[1] ? left : right }
+    var phase: String {
+        ["group_A":"A 组","group_B":"B 组","semifinal":"半决赛","final":"决赛","round_robin_2":"第二循环"][stage] ?? ""
+    }
+}
+struct DrawRank {
+    let ids:[Int]
+    var played = 0, wins = 0, points = 0, lost = 0
+    var net: Int { points-lost }
+    var rate: Double { Double(wins)/Double(max(1,played)) }
+}
+struct DrawEvent: Codable, Identifiable {
+    var id = UUID()
+    var created = Date()
+    var title: String
+    var rules: DrawRules
+    var matches: [DrawMatch]
+    var complete: Bool { matches.allSatisfy(\.done) }
+    func name(_ ids:[Int]) -> String { ids.map{ rules.players[$0].name }.joined(separator:" / ") }
+    func standings(_ stage:String? = nil) -> [DrawRank] {
+        let fixed = rules.mode == .fixed
+        let units = stride(from:0,to:rules.players.count,by:fixed ? 2:1).map { fixed ? [$0,$0+1] : [$0] }
+        let selected = matches.filter { stage == nil || $0.stage == stage }
+        var ranks = units.compactMap { ids -> DrawRank? in
+            var rank = DrawRank(ids:ids)
+            for m in selected where m.done {
+                let side = m.left.contains(ids[0]) ? 0 : 1
+                if side == 1 && !m.right.contains(ids[0]) { continue }
+                rank.played += 1
+                rank.points += m.score[side]
+                rank.lost += m.score[1-side]
+                if m.score[side] > m.score[1-side] { rank.wins += 1 }
+            }
+            return stage != nil && rank.played == 0 ? nil : rank
+        }
+        ranks.sort {
+            if $0.wins != $1.wins { return $0.wins > $1.wins }
+            if $0.rate != $1.rate { return $0.rate > $1.rate }
+            if $0.net != $1.net { return $0.net > $1.net }
+            if $0.points != $1.points { return $0.points > $1.points }
+            return $0.played > $1.played
+        }
+        return ranks
+    }
+    mutating func advance() {
+        guard complete, rules.mode == .fixed, rules.fixedTeamScheduleType == "group_knockout" else { return }
+        let next = (matches.map(\.round).max() ?? 0)+1
+        let semi = matches.filter { $0.stage == "semifinal" }
+        if semi.isEmpty {
+            let a = standings("group_A"), b = standings("group_B")
+            guard a.count >= 2 && b.count >= 2 else { return }
+            for i in 0...1 {
+                matches.append(DrawMatch(round:next+i/rules.courts.count,court:rules.courts[i%rules.courts.count],left:a[i].ids,right:b[1-i].ids,stage:"semifinal"))
+            }
+        } else if semi.count == 2 && !matches.contains(where:{$0.stage=="final"}) {
+            matches.append(DrawMatch(round:next,court:rules.courts[0],left:semi[0].winner,right:semi[1].winner,stage:"final"))
+        }
+    }
+}
+
+final class DrawStore: ObservableObject {
+    @Published private(set) var events = [DrawEvent]()
+    @Published var error: String?
+    private let folder: URL
+    init(folder:URL = URL.applicationSupportDirectory.appendingPathComponent("LocalRotations")) {
+        self.folder = folder
+        do {
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            var destination = folder
+            var flags = URLResourceValues()
+            flags.isExcludedFromBackup = true
+            try destination.setResourceValues(flags)
+            for file in try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil) where file.pathExtension == "draw" {
+                do { events.append(try JSONDecoder().decode(DrawEvent.self,from:Data(contentsOf:file))) }
+                catch { self.error = "部分轮转记录无法读取" }
+            }
+            events.sort { $0.created > $1.created }
+        } catch { self.error = error.localizedDescription }
+    }
+    func url(_ id:UUID) -> URL { folder.appendingPathComponent(id.uuidString+".draw") }
+    func save(_ event:DrawEvent) throws {
+        try JSONEncoder().encode(event).write(to:url(event.id),options:.atomic)
+        if let i = events.firstIndex(where:{$0.id == event.id}) { events[i] = event }
+        else { events.insert(event,at:0) }
+    }
+    func delete(_ id:UUID) throws {
+        try FileManager.default.removeItem(at:url(id))
+        events.removeAll{$0.id == id}
+    }
+}
+
+struct RotationHome: View {
+    @StateObject private var store = DrawStore()
+    @State private var path = [UUID]()
+    @State private var creating = false
+    @State private var removing: DrawEvent?
+    var body: some View {
+        NavigationStack(path:$path) {
+            List {
+                Section {
+                    Button { creating = true } label: {
+                        Label("新建球局",systemImage:"plus.circle.fill").font(.headline).padding(.vertical,7)
+                    }
+                } footer: { Text("仅保存在这台设备上，独立于手表训练和导入导出。") }
+                Section("我的球局") {
+                    if store.events.isEmpty { Text("还没有球局，添加名单后即可自动排阵。").foregroundStyle(.secondary) }
+                    ForEach(store.events) { event in
+                        HStack {
+                            NavigationLink(value:event.id) {
+                                VStack(alignment:.leading,spacing:7) {
+                                    Text(event.title).font(.headline)
+                                    Text("\(event.rules.mode.label) · \(event.rules.players.count) 人 · \(event.matches.filter(\.done).count)/\(event.matches.count) 局").font(.subheadline)
+                                    Text(event.created.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)
+                                }.padding(.vertical,5)
+                            }
+                            Button(role:.destructive) { removing = event } label: { Image(systemName:"trash") }.buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }.navigationTitle("轮转")
+            .navigationDestination(for:UUID.self) { id in
+                if let event = store.events.first(where:{$0.id == id}) {
+                    DrawDetails(store:store,original:event)
+                }
+            }
+            .sheet(isPresented:$creating) {
+                DrawSetup { event in
+                    try store.save(event)
+                    creating = false
+                    path.append(event.id)
+                }
+            }
+            .alert("删除这场轮转？",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),presenting:removing) { event in
+                Button("删除",role:.destructive) {
+                    do { try store.delete(event.id) } catch { store.error = error.localizedDescription }
+                }
+                Button("取消",role:.cancel) {}
+            } message: { event in Text("将永久删除「\(event.title)」的名单、对阵和比分。") }
+            .alert("本地存储",isPresented:Binding(get:{store.error != nil},set:{_ in store.error = nil})) {
+                Button("知道了") {}
+            } message: { Text(store.error ?? "") }
+        }
+    }
+}
+
+private struct DrawSetup: View {
+    let save: (DrawEvent) throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var rules = DrawRules()
+    @State private var title = ""
+    @State private var first = ""
+    @State private var second = ""
+    @State private var courts = "1"
+    @State private var rounds = 2
+    @State private var busy = false
+    @State private var issue: String?
+    private var mode: DrawMode { rules.mode }
+    private var hint:String {
+        switch mode {
+        case .ab: return "每行一人，两组人数相同。同一行始终互为对手。"
+        case .mixed: return "每行一人，男女各至少 2 人，自动匹配混双。"
+        case .fixed: return "每行一队，两人用空格隔开，如「小林 阿南」。"
+        default: return "每行一人，可粘贴接龙。女生姓名后加空格和「女」，如「小林 女」，默认男。"
+        }
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("球局") {
+                    TextField("球局名称（可选）",text:$title)
+                    Picker("模式",selection:$rules.mode) {
+                        ForEach(DrawMode.allCases,id:\.self) { Text($0.label).tag($0) }
+                    }.pickerStyle(.menu).onChange(of:rules.mode) {
+                        rounds = mode == .singles ? 4 : mode == .fixed ? 0 : mode == .rotation ? 2 : 1
+                    }
+                    TextField("场地编号，如 1、2、3",text:$courts)
+                    Text("1–6 块场地，多个编号用逗号隔开").font(.caption).foregroundStyle(.secondary)
+                }
+                Section("名单") {
+                    Text(hint).font(.callout).foregroundStyle(.secondary)
+                    names(mode == .ab ? "A 组" : mode == .mixed ? "男生" : "参赛名单",$first)
+                    if mode == .ab || mode == .mixed { names(mode == .ab ? "B 组" : "女生",$second) }
+                }
+                Section("排阵规则") {
+                    if mode == .fixed {
+                        Picker("赛制",selection:$rules.fixedTeamScheduleType) {
+                            Text("单循环").tag("single")
+                            Text("双循环").tag("double")
+                            Text("小组淘汰").tag("group_knockout")
+                        }
+                    }
+                    if mode != .fixed || rules.fixedTeamScheduleType != "group_knockout" {
+                        Stepper(rounds == 0 ? "完整赛制" : "轮数  \(rounds)",value:$rounds,in:(mode == .fixed ? 0:1)...50)
+                    }
+                    if mode == .rotation {
+                        Toggle("避免男双对女双",isOn:$rules.avoidMaleVsFemale)
+                        Toggle("优先混双",isOn:$rules.preferMixedDoubles)
+                        Toggle("优先新搭档",isOn:$rules.preferNewPartner)
+                        Toggle("优先新对手",isOn:$rules.preferNewOpponent)
+                    }
+                }
+                Button(busy ? "排阵中…" : "生成对阵并保存") { generate() }.disabled(busy)
+            }.formStyle(.grouped).navigationTitle("新建轮转")
+            .toolbar { Button("取消") { dismiss() }.disabled(busy) }
+            .disabled(busy).interactiveDismissDisabled(busy)
+            .alert("无法排阵",isPresented:Binding(get:{issue != nil},set:{_ in issue = nil})) {
+                Button("修改") {}
+            } message: { Text(issue ?? "") }
+        }
+        #if os(macOS)
+        .frame(minWidth:410,minHeight:600)
+        #endif
+    }
+    func names(_ label:String,_ binding:Binding<String>) -> some View {
+        VStack(alignment:.leading) {
+            Text(label).font(.subheadline.bold())
+            TextEditor(text:binding).frame(minHeight:90).padding(5).overlay(RoundedRectangle(cornerRadius:8).stroke(.gray.opacity(0.3)))
+        }
+    }
+    func generate() {
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                var config = rules
+                config.courts = DrawRules.parse(courts.replacingOccurrences(of:"、",with:","))
+                guard (1...6).contains(config.courts.count), Set(config.courts).count == config.courts.count else { throw DrawError("请填 1–6 个不同的场地编号") }
+                config.rotationBatchCount = rounds == 0 ? nil : rounds
+                try config.roster(first,second)
+                guard let url = Bundle.main.url(forResource:"schedule",withExtension:"js",subdirectory:"Rotation") else { throw DrawError("缺少本地排阵文件") }
+                let input = config
+                let matches = try await Task.detached { try input.schedule(source:String(contentsOf:url,encoding:.utf8)) }.value
+                let name = title.trimmingCharacters(in:.whitespacesAndNewlines)
+                try save(DrawEvent(title:name.isEmpty ? mode.label : name,rules:config,matches:matches))
+            } catch { issue = error.localizedDescription }
+        }
+    }
+}
+
+private struct DrawDetails: View {
+    @ObservedObject var store:DrawStore
+    let original:DrawEvent
+    var event:DrawEvent { store.events.first(where:{$0.id == original.id}) ?? original }
+    @State private var filter = 0
+    @State private var issue:String?
+    var body: some View {
+        VStack {
+            Text("\(event.rules.mode.label) · \(event.rules.players.count) 人 · 已完成 \(event.matches.filter(\.done).count)/\(event.matches.count) 局").font(.callout)
+            Picker("查看",selection:$filter) {
+                Text("全部").tag(0)
+                Text("未完成").tag(1)
+                Text("已完成").tag(2)
+                Text("排名").tag(3)
+            }.pickerStyle(.segmented).padding(.horizontal)
+            List {
+                if filter == 3 {
+                    Section(event.rules.mode == .fixed ? "队伍排行" : "个人排行") {
+                        ForEach(Array(event.standings().enumerated()),id:\.offset) { i,rank in
+                            VStack(alignment:.leading,spacing:5) {
+                                Text("\(i+1)   \(event.name(rank.ids))").font(.headline)
+                                Text("\(rank.played) 场 · \(rank.wins) 胜 · 胜率 \(Int((rank.rate*100).rounded()))% · 净胜 \(rank.net) · 得分 \(rank.points)").font(.caption)
+                            }
+                        }
+                    }
+                } else {
+                    let visible = event.matches.indices.filter { filter == 0 || event.matches[$0].done == (filter == 2) }
+                    if visible.isEmpty { Text("暂无对应场次") }
+                    ForEach(Set(visible.map{event.matches[$0].round}).sorted(),id:\.self) { round in
+                        Section("第 \(round) 轮") {
+                            ForEach(visible.filter{event.matches[$0].round == round},id:\.self) { i in
+                                matchCard(i)
+                            }
+                            let active = Set(event.matches.filter{$0.round == round}.flatMap{$0.left + $0.right})
+                            let rest = event.rules.players.indices.filter{!active.contains($0)}
+                            if !rest.isEmpty { Text("轮空 · "+event.name(rest)).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }
+        }.navigationTitle(event.title)
+        .alert("计分提示",isPresented:Binding(get:{issue != nil},set:{_ in issue = nil})) { Button("确定") {} } message:{Text(issue ?? "")}
+    }
+    func matchCard(_ i:Int) -> some View {
+        let m = event.matches[i]
+        let locked = (m.stage.hasPrefix("group_") && event.matches.contains{$0.stage=="semifinal"}) || (m.stage=="semifinal" && event.matches.contains{$0.stage=="final"})
+        return VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("\(m.court) 号场  ·  第 \(i+1) 局  \(m.phase)").font(.caption.bold())
+                Spacer()
+                if !locked { Button(m.done ? "修改比分":"完赛") { update(i,nil,0) } }
+                else { Text("已晋级排阵").font(.caption) }
+            }
+            ForEach(0..<2,id:\.self) { side in
+                HStack {
+                    Text(event.name(side == 0 ? m.left : m.right)).frame(maxWidth:.infinity,alignment:.leading)
+                    if !m.done { Button { update(i,side,-1) } label:{Image(systemName:"minus.circle").font(.title2)}.disabled(m.score[side]==0) }
+                    Text(String(m.score[side])).font(.title2.bold().monospacedDigit()).frame(minWidth:36)
+                    if !m.done { Button { update(i,side,1) } label:{Image(systemName:"plus.circle.fill").font(.title2)} }
+                }
+            }
+        }.buttonStyle(.borderless).padding(.vertical,6)
+    }
+    func update(_ i:Int,_ side:Int?,_ delta:Int) {
+        guard var next = store.events.first(where:{$0.id == event.id}) else { return }
+        var m = next.matches[i]
+        if let side {
+            var score = m.score
+            score[side] = max(0,score[side]+delta)
+            m.scores = score
+        } else {
+            if !m.done && m.score[0] == m.score[1] { issue = "请先决出胜负"; return }
+            m.finished = !m.done
+        }
+        next.matches[i] = m
+        next.advance()
+        do { try store.save(next) } catch { issue = error.localizedDescription }
+    }
+}

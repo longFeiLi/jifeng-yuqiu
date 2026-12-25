@@ -16,10 +16,12 @@
 		AB0000000000000000000019 /* Archive.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000004 /* Archive.swift */; };
 		AB000000000000000000001A /* Transfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000005 /* Transfer.swift */; };
 		AB000000000000000000001B /* Phone.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000007 /* Phone.swift */; };
+		AF000000000000000000001B /* Rotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0000000000000000000007 /* Rotation.swift */; };
 		AB000000000000000000001F /* RallyWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = AB000000000000000000000C /* RallyWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AC0000000000000000000001 /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000000 /* Dashboard.swift */; };
 		AC0000000000000000000002 /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000000 /* Dashboard.swift */; };
 		AD0000000000000000000004 /* Charts in Resources */ = {isa = PBXBuildFile; fileRef = AD0000000000000000000003 /* Charts */; };
+		AF0000000000000000000004 /* Rotation in Resources */ = {isa = PBXBuildFile; fileRef = AF0000000000000000000003 /* Rotation */; };
 		AE0000000000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE0000000000000000000001 /* Assets.xcassets */; };
 		AE0000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE0000000000000000000002 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
@@ -54,6 +56,7 @@
 		AB0000000000000000000005 /* Transfer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Transfer.swift; sourceTree = "<group>"; };
 		AB0000000000000000000006 /* Health.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Health.swift; sourceTree = "<group>"; };
 		AB0000000000000000000007 /* Phone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Phone.swift; sourceTree = "<group>"; };
+		AF0000000000000000000007 /* Rotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Rotation.swift; sourceTree = "<group>"; };
 		AB0000000000000000000008 /* Watch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Watch.swift; sourceTree = "<group>"; };
 		AB0000000000000000000009 /* Phone.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Phone.plist; sourceTree = "<group>"; };
 		AB000000000000000000000A /* Watch.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Watch.plist; sourceTree = "<group>"; };
@@ -62,6 +65,7 @@
 		AB0000000000000000000017 /* Rally.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Rally.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC0000000000000000000000 /* Dashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dashboard.swift; sourceTree = "<group>"; };
 		AD0000000000000000000003 /* Charts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Charts; sourceTree = "<group>"; };
+		AF0000000000000000000003 /* Rotation */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Rotation; sourceTree = "<group>"; };
 		AE0000000000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AE0000000000000000000002 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -91,8 +95,10 @@
 			children = (
 				AE0000000000000000000001 /* Assets.xcassets */,
 				AB0000000000000000000007 /* Phone.swift */,
+				AF0000000000000000000007 /* Rotation.swift */,
 				AB0000000000000000000009 /* Phone.plist */,
 				AD0000000000000000000003 /* Charts */,
+				AF0000000000000000000003 /* Rotation */,
 			);
 			path = iPhone;
 			sourceTree = "<group>";
@@ -189,6 +195,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AD0000000000000000000004 /* Charts in Resources */,
+				AF0000000000000000000004 /* Rotation in Resources */,
 				AE0000000000000000000003 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -226,6 +233,7 @@
 				AB0000000000000000000019 /* Archive.swift in Sources */,
 				AB000000000000000000001A /* Transfer.swift in Sources */,
 				AB000000000000000000001B /* Phone.swift in Sources */,
+				AF000000000000000000001B /* Rotation.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

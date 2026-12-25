@@ -29,6 +29,7 @@ for key in main["targets"]:
     files = {paths[objects[item]["fileRef"]] for phase in target["buildPhases"]
              for item in objects[phase]["files"]}
     phone = target["name"] == "RallyTarget"
+    assert ((root / "iPhone/Rotation") in files) == phone
     source = root / ("iPhone" if phone else "AppleWatch")
     assert {f for f in files if f.suffix == ".swift"} == set(source.glob("*.swift")) | set((root / "Shared").glob("*.swift"))
     assert ((root / "iPhone/Charts") in files) == phone
