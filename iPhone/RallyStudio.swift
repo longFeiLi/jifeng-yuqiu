@@ -28,6 +28,7 @@ private struct RealFootage:UIViewRepresentable {
 extension Clip {
     var analysisCache:URL { URL.cachesDirectory.appendingPathComponent("rally-v1-"+id+".plist") }
     var soloKey:String { "solo-v1-"+id }
+    var speedKey:String { "racket-v1-"+id }
     var cornerKey:String { "court-v1-"+id }
 }
 
@@ -41,14 +42,9 @@ struct RallyStudio:View {
     @Environment(\.dismiss) private var dismiss
     @State private var player:AVPlayer
     @State private var raw:MatchFilm?
-    @State private var solo:SoloTrack?
-    @State private var picking = true
-    @State private var pickError = false
-    @State private var watch:ClipTimeline?
-    @State private var mine = false
-    @State private var onlySmashes = false
-    @State private var anchors = [[Double]]()
+    @State private var reports = [PlayerReport]()
     @State private var usingNet = true
+    @State private var rosterOpen = false
     @State private var film:MatchFilm?
     @State private var groups = [Exchange]()
     @State private var sounds = [Double]()
@@ -67,6 +63,65 @@ struct RallyStudio:View {
     @State private var exporting = false
     @State private var export = CSVFile()
     @State private var exportError = ""
+    @State private var cutting:Int?
+    @State private var result:Clip?
+    @State private var measuring:RallyHit?
+    @State private var firstPoint:CGPoint?
+    @State private var speeds = [String:Int]()
+    private func cut(_ group:Exchange) {
+        guard cutting == nil else { return }
+        player.pause()
+        cutting = group.id
+        let range = group.cutRange(in:groups,duration:duration)
+        Task {
+            defer { cutting = nil }
+            do {
+                let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".mov")
+                defer { try? FileManager.default.removeItem(at:temp) }
+                try await RallyCut.render(source:clip.url,range:range,to:temp)
+                let length = try await AVURLAsset(url:temp).load(.duration).seconds
+                let start = clip.start.addingTimeInterval(range.lowerBound)
+                let id = (clip.hasCaptureTime ? "I-" : "U-")+"R"+String(group.id)+"-"+UUID().uuidString+"-"+String(length)
+                let name = "\(Int64(start.timeIntervalSince1970*1000))_\(id)" + (clip.match.map { "_"+$0.key } ?? "")
+                let target = try Clip.folder().appendingPathComponent(name+".mov")
+                try FileManager.default.moveItem(at:temp,to:target)
+                guard let saved = Clip(target) else { throw CocoaError(.fileReadCorruptFile) }
+                VideoLibrary.shared.reload()
+                result = saved
+            } catch { exportError = error.localizedDescription }
+        }
+    }
+    private func scissors(_ group:Exchange)->some View {
+        Button { cut(group) } label: {
+            Group {
+                if cutting == group.id { ProgressView() }
+                else { Image(systemName:"scissors").font(.body.bold()).foregroundStyle(gold) }
+            }.frame(width:40,height:42).background(gold.opacity(0.12),in:RoundedRectangle(cornerRadius:8))
+        }.disabled(cutting != nil).accessibilityLabel("剪出第\(group.id)回合")
+    }
+    private func speed(_ hit:RallyHit)->String {
+        if let value = speeds[String(hit.time)] { return "拍头投影 ≈\(value) km/h" }
+        guard map != nil else { return "请先校准场地" }
+        if let value = film?.shuttleSpeed(hit,aspect:aspect) { return "球速投影 ≈\(value) km/h" }
+        return "轨迹不足"
+    }
+    private func measure(_ hit:RallyHit,_ point:CGPoint) {
+        guard let film,let map,let p = hit.player else { return }
+        let i = film.index(hit.time)
+        guard i>0 else { return }
+        let stamp = film.frames[i-1].time
+        if let firstPoint {
+            guard abs(time-hit.time)<0.01 else { return }
+            if let v = map.projectedSpeed(from:firstPoint,to:point,dt:hit.time-stamp,foot:p.foot,aspect:aspect) {
+                speeds[String(hit.time)] = v
+                UserDefaults.standard.set(speeds,forKey:clip.speedKey)
+            } else { exportError = "无法测量，请检查场地标定和两帧的拍头位置。" }
+            measuring = nil
+        } else if abs(time-stamp)<0.01 {
+            firstPoint = point
+            jump(hit.time)
+        }
+    }
     init(clip:Clip) {
         self.clip = clip
         _player = State(initialValue:AVPlayer(url:clip.url))
@@ -107,7 +162,6 @@ struct RallyStudio:View {
             let saved = UserDefaults.standard.data(forKey:clip.cornerKey).flatMap { try? JSONDecoder().decode(CourtMap.self,from:$0) }
             raw = result.0
             apply(saved ?? result.0.court,to:result.0)
-            await readWatch()
 
         } catch is CancellationError { }
         catch { self.error = "分析未完成 · "+error.localizedDescription }
@@ -117,37 +171,10 @@ struct RallyStudio:View {
         let view = film.roster(court)
         self.film = view
         groups = view.exchanges(sounds:sounds,map:court)
-        solo = nil
-        anchors = []
-        for a in UserDefaults.standard.array(forKey:clip.soloKey) as? [[Double]] ?? [] where a.count == 3 {
-            select(view,a[0],CGPoint(x:a[1],y:a[2]),save:false)
-        }
-        picking = solo == nil
-        pickError = false
-        mine = false
+        reports = (1...4).map { PlayerReport(id:$0,film:view,groups:groups) }
+        speeds = UserDefaults.standard.dictionary(forKey:clip.speedKey) as? [String:Int] ?? [:]
         calibrating = false
         points = []
-    }
-    private func readWatch() async {
-        guard let reports = try? await clip.syncReports(duration) else { watch = nil; return }
-        let data = UserDefaults.standard.data(forKey:"review."+clip.id) ?? Data()
-        let notes = (try? JSONDecoder().decode(ReviewNotes.self,from:data)) ?? ReviewNotes()
-        let base = ClipTimeline(start:clip.start,length:duration,delay:0,reports:reports)
-        let auto = ImpactMatch.offset(wrist:base.shots.map { base.seconds($0.time) },sounds:sounds)
-        let delay = (notes.manual ?? (notes.delay != 0)) ? notes.delay : auto ?? 0
-        watch = ClipTimeline(start:clip.start,length:duration,delay:delay,reports:reports)
-    }
-    private func select(_ film:MatchFilm,_ t:Double,_ point:CGPoint,save:Bool = true) {
-        guard !film.frames.isEmpty else { return }
-        let i = film.index(t)
-        guard let seed = SoloTrack.pick(film.frames[i],at:point,aspect:aspect),
-              solo?.people[i] == nil || solo?.people[i]?.id == seed.id else { pickError = true; return }
-        solo = SoloTrack(film:film,groups:groups,seed:seed,index:i,aspect:aspect,prior:solo)
-        anchors.append([t,point.x,point.y])
-        if save { UserDefaults.standard.set(anchors,forKey:clip.soloKey) }
-        picking = false
-        pickError = false
-        showList = false
     }
     private func jump(_ t:Double) {
         player.pause()
@@ -157,6 +184,7 @@ struct RallyStudio:View {
         jump(t-0.65)
         player.playImmediately(atRate:0.5)
         showList = false
+        rosterOpen = false
     }
     var body:some View {
         GeometryReader { g in
@@ -182,8 +210,16 @@ struct RallyStudio:View {
             if case .failure(let problem) = $0 { exportError = problem.localizedDescription }
         }
         .alert("导出失败",isPresented:Binding(get:{ !exportError.isEmpty },set:{ _ in exportError = "" })) { Button("好") {} } message: { Text(exportError) }
-        .sheet(isPresented:$details,onDismiss:{ Task { await readWatch() } }) {
-            ClipReview(clip:clip,visualTimes:solo?.hits.map(\.time) ?? groups.flatMap { $0.hits.map(\.time) })
+        .sheet(item:$result) { saved in
+            VStack(spacing:20) {
+                Label("已剪好，保存在「视频」",systemImage:"checkmark.circle.fill").foregroundStyle(gold).font(.headline)
+                Text("时长 "+tick(saved.end.timeIntervalSince(saved.start))+" · 原片已保留")
+                ShareLink(item:saved.url) { Label("分享或存储视频",systemImage:"square.and.arrow.up") }.buttonStyle(.borderedProminent)
+                Button("返回目录") { result = nil; showList = true; rosterOpen = false }
+            }.presentationDetents([.medium])
+        }
+        .sheet(isPresented:$details) {
+            ClipReview(clip:clip,visualTimes:groups.flatMap { $0.hits.map(\.time) })
                 .preferredColorScheme(.light).foregroundStyle(RallyPalette.navy).tint(primaryBlue)
         }
     }
@@ -195,59 +231,59 @@ struct RallyStudio:View {
         let w = min(available,h*aspect)
         return VStack(spacing:4) {
             HStack(spacing:10) {
-                Button { dismiss() } label: { Image(systemName:"xmark.circle.fill").font(.title3) }.accessibilityLabel("关闭")
+                Button { dismiss() } label: { Image(systemName:"xmark.circle.fill").font(.title3) }.disabled(cutting != nil).accessibilityLabel("关闭")
                 Text("疾风羽球").font(.headline.bold()).foregroundStyle(gold)
-                Text("比赛复盘").foregroundStyle(dim)
+                Text(cutting.map { "剪辑第\($0)回合…" } ?? "比赛复盘").foregroundStyle(dim)
                 Spacer()
                 Button { swapped.toggle() } label: { Image(systemName:"rotate.right") }.accessibilityLabel("翻转画面")
                 Button { showPaths.toggle() } label: { Image(systemName:showPaths ? "eye" : "eye.slash") }.accessibilityLabel("球路显示")
                 if calibrating {
                     Button(usingNet ? "半场标定" : "全场标定") { usingNet.toggle(); points = [] }
                 } else {
-                    Button(solo != nil ? "换人" : (picking ? "全场回放":"点选球员")) {
-                        player.pause()
-                        picking = solo != nil || !picking
-                        if solo != nil { UserDefaults.standard.removeObject(forKey:clip.soloKey) }
-                        solo = nil
-                        anchors = []
-                        mine = false
-                        pickError = false
-                        onlySmashes = false
-                        showList = false
-                    }.disabled(film == nil).foregroundStyle(ice)
+                    Button(rosterOpen ? "返回比赛":"球员复盘") { rosterOpen.toggle(); showList = false }
+                        .disabled(film == nil || measuring != nil).foregroundStyle(ice)
                 }
                 Button(calibrating ? "取消" : "校准场地") {
                     player.pause()
                     points = []
                     calibrating.toggle()
-                }.disabled(film == nil)
+                }.disabled(film == nil || measuring != nil || cutting != nil)
                 Button {
                     player.pause()
-                    export = CSVFile(Exchange.table(groups,map:map,solo:solo))
+                    export = CSVFile(Exchange.table(groups,map:map))
                     exporting = true
-                } label: { Image(systemName:"square.and.arrow.up") }.disabled(solo?.hits.isEmpty ?? groups.isEmpty).accessibilityLabel("导出回合明细")
-                Button("我的手表") { player.pause(); details = true }.disabled(film == nil)
+                } label: { Image(systemName:"square.and.arrow.up") }.disabled(groups.isEmpty).accessibilityLabel("导出回合明细")
+                Button("数据明细") { player.pause(); details = true }.disabled(film == nil || measuring != nil || cutting != nil)
             }.font(.caption.bold()).frame(height:30).padding(.horizontal,8)
             HStack(spacing:6) {
                 VStack(spacing:3) {
                     ZStack {
                         RealFootage(player:player)
                         if let film,!film.frames.isEmpty {
-                            trace(film,time:t)
+                            if measuring == nil { trace(film,time:t) }
+                            if let hit,measuring == nil,!calibrating,showPaths,t-hit.time < 1.1 {
+                                VStack {
+                                    HStack {
+                                        Text((hit.kind == "待确认" ? "" : "疑似"+hit.kind+"  ·  ")+speed(hit)).font(.caption.bold().monospacedDigit()).foregroundStyle(gold)
+                                            .padding(7).background(.black.opacity(0.8),in:Capsule())
+                                        Spacer()
+                                    }
+                                    Spacer()
+                                }.padding(7).allowsHitTesting(false)
+                            }
                         }
                     }.frame(width:w,height:w/aspect).clipped().contentShape(Rectangle())
                         .onTapGesture(coordinateSpace:.local) { p in
-                            if calibrating,let film = raw {
+                            if let measuring { measure(measuring,CGPoint(x:p.x/w,y:p.y*aspect/w)) }
+                            else if calibrating,let film = raw {
                                 points.append(CGPoint(x:p.x/w,y:p.y*aspect/w))
                                 if points.count == 4 {
                                     if let court = CourtMap(points,usingNet:usingNet) {
                                         UserDefaults.standard.set(try? JSONEncoder().encode(court),forKey:clip.cornerKey)
+                                        UserDefaults.standard.removeObject(forKey:clip.speedKey)
                                         apply(court,to:film)
                                     } else { points = [] }
                                 }
-                            } else if picking,let film {
-                                player.pause()
-                                select(film,t,CGPoint(x:p.x/w,y:p.y*aspect/w))
                             } else { playPause() }
                         }
                         .frame(width:available,height:h)
@@ -257,8 +293,8 @@ struct RallyStudio:View {
                         Slider(value:Binding(get:{ t },set:{ jump($0) }),in:0...max(0.1,duration))
                         Text(tick(duration)).foregroundStyle(dim).monospacedDigit()
                         Button { player.playImmediately(atRate:player.rate == 0.5 ? 1:0.5) } label: { Text(player.rate == 0.5 ? "1×":"½×").frame(width:26,height:26) }
-                    }.font(.caption.bold()).padding(.horizontal,6).frame(height:26)
-                    advice(solo == nil ? hit : solo?.hits.last { $0.time <= t && t-$0.time < 2 }).frame(width:available,height:42)
+                    }.font(.caption.bold()).padding(.horizontal,6).frame(height:26).disabled(measuring != nil)
+                    advice(hit).frame(width:available,height:42)
                 }.frame(width:available)
                 sidePanel(t,group:group,hit:hit)
                     .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).background(panel,in:RoundedRectangle(cornerRadius:10))
@@ -296,45 +332,18 @@ struct RallyStudio:View {
             }
             ctx.stroke(path,with:.color(gold.opacity(0.86)),lineWidth:1.6)
             if let ball = film.frames[i].ball { dot(ball,gold,3) }
-            if let solo,!picking {
-                var line = Path()
-                var prior:Double?
-                for j in film.index(t-3)...i {
-                    guard let p = solo.people[j] else { continue }
-                    let stamp = film.frames[j].time
-                    if let prior,stamp-prior<0.16 { line.addLine(to:loc(p.foot)) }
-                    else { line.move(to:loc(p.foot)) }
-                    prior = stamp
-                }
-                ctx.stroke(line,with:.color(.black.opacity(0.55)),lineWidth:4)
-                ctx.stroke(line,with:.color(ice),lineWidth:2)
-                if let p = solo.people[i] {
-                    let head = loc(CGPoint(x:p.shoulder.x,y:p.shoulder.y-p.height*1.2))
-                    let marker = CGPoint(x:head.x,y:max(9,head.y))
-                    dot(CGPoint(x:marker.x/size.width,y:marker.y/size.height),.black,6)
-                    dot(CGPoint(x:marker.x/size.width,y:marker.y/size.height),ice,4)
-                    dot(p.foot,ice,4)
-                    let n = solo.hits.prefix { $0.time <= t }.count
-                    let q = loc(p.foot)
-                    let x = min(size.width-24,max(24,q.x)),y = min(size.height-11,q.y+13)
-                    ctx.fill(Path(roundedRect:CGRect(x:x-23,y:y-9,width:46,height:18),cornerRadius:8),with:.color(.black.opacity(0.8)))
-                    ctx.draw(Text("\(n) 拍").font(.caption.bold()).foregroundColor(ice),at:CGPoint(x:x,y:y))
-                }
-            } else if picking {
-                for p in film.frames[i].players {
-                    let center = loc(CGPoint(x:(p.hip.x+p.shoulder.x)/2,y:(p.hip.y+p.shoulder.y)/2))
-                    let r = max(10,p.height*size.height*0.7)
-                    ctx.stroke(Path(ellipseIn:CGRect(x:center.x-r,y:center.y-r,width:r*2,height:r*2)),with:.color(ice),lineWidth:1.5)
-                }
+            for p in film.frames[i].players {
+                dot(p.foot,ice,2.5)
+                let q = loc(CGPoint(x:p.shoulder.x,y:p.shoulder.y-p.height*0.8))
+                ctx.draw(Text("P\(p.id)").font(.system(size:10,weight:.black)).foregroundColor(ice),at:q)
             }
         }.allowsHitTesting(false)
     }
     private func tip(_ hit:RallyHit?)->String {
+        if measuring != nil { return firstPoint == nil ? "第 1 帧 · 点触球前一帧的拍面中心，看不清请取消。" : "第 2 帧 · 点触球时的拍面中心。仅估算画面平面内的平均拍速。" }
         if calibrating { return "依次点选 · "+(usingNet ? ["远端左底角","远端右底角","右网柱底部","左网柱底部"] : ["远端左底角","远端右底角","近端右底角","近端左底角"])[min(points.count,3)] }
         guard let film else { return "正在读取画面。架固定机位、拍全两侧底线，便于判断站位。" }
-        if picking { return pickError ? "位置不明确，请拖到两人分开的画面，点选蓝圈中央。" : "拖动进度条，点选球员胸口的蓝圈。两人分开时更容易选准。" }
-        if solo != nil { return "蓝线是所选球员的移动轨迹，金线是球路。仅统计已跟踪片段，遮挡时可能漏计。" }
-        guard let hit,let person = hit.player else { return "金线是球路。点选球员可查看个人拍数和轨迹。" }
+        guard let hit,let person = hit.player else { return "蓝点为球员站位，金线为画面球路。点球员复盘查看四人动作。" }
         func sample(_ offset:Double)->Double? {
             let index = film.index(hit.time+offset)
             guard let p = film.frames[index].players.first(where:{ $0.id == person.id }),let wrist = p.hand else { return nil }
@@ -364,48 +373,68 @@ struct RallyStudio:View {
     private func sidePanel(_ t:Double,group:Exchange?,hit:RallyHit?)->some View {
         VStack(alignment:.leading,spacing:8) {
             HStack {
-                Text(picking ? "选定一人" : solo != nil ? "个人复盘" : "回合解析").font(.subheadline.bold()).foregroundStyle(gold)
+                Text(showList ? "目录 · \(groups.count) 回合" : (rosterOpen ? "球员复盘" : "回合解析")).font(.subheadline.bold()).foregroundStyle(gold)
                 Spacer()
-                if solo == nil && !picking {
-                    Button(showList ? "返回":"目录 \(groups.count)") { showList.toggle() }.foregroundStyle(ice)
-                }
+                Button(showList ? "返回回放":"目录 · \(groups.count) 回合") { player.pause(); rosterOpen = false; showList.toggle() }.disabled(measuring != nil).foregroundStyle(ice)
             }
             if !error.isEmpty {
                 Text(error).lineLimit(3)
                 Button("重试") { retry += 1 }
             } else if let film {
-                if picking {
-                    Spacer()
-                    Image(systemName:"person.crop.circle.badge.checkmark").font(.largeTitle).foregroundStyle(ice)
-                    Text(solo == nil ? "点画面中的球员":"再点一次同一人").font(.headline)
-                    Text("只跟踪你选的人。\n看不清时暂停归属，避免把队友的击球算进来。").foregroundStyle(dim).fixedSize(horizontal:false,vertical:true)
-                    if solo != nil { Button("取消接续") { picking = false; pickError = false }.foregroundStyle(ice) }
-                    Spacer()
-                } else if let solo {
-                    personal(solo,t,film)
-                } else if groups.isEmpty {
-                    Text("未识别到可靠回合，请检查场地校准。")
+                if groups.isEmpty && !rosterOpen {
+                    Text("未识别到可靠的回合。可检查球路或校准场地后重试。").foregroundStyle(dim)
+                }
+                if measuring != nil {
+                    Text("测拍头速度").font(.headline)
+                    Text("依次点两帧的拍面中心。透视和运动模糊会影响结果。").foregroundStyle(dim)
+                    Button("取消测量") { measuring = nil }.foregroundStyle(ice)
+                } else if rosterOpen {
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:10) {
+                            Text("按半场与衣着跟踪，交叉或换边可能换号。右手动作仅供参考。").font(.caption2).foregroundStyle(dim)
+                            ForEach(reports) { r in
+                                VStack(alignment:.leading,spacing:6) {
+                                    HStack {
+                                        Text(r.name).font(.caption.bold()).foregroundStyle(ice)
+                                        Spacer()
+                                        Text("\(r.hits.count) 拍").foregroundStyle(gold)
+                                    }
+                                    if let t = r.ready.first { cue("提前举拍",r.ready.count,t) }
+                                    if let t = r.delayed.first { cue("检查准备",r.delayed.count,t) }
+                                    if let t = r.low.first { cue("检查还原",r.low.count,t) }
+                                    if let first = r.hits.first { cue("首拍回看",nil,first.time) }
+                                    else { Text("暂无可靠触球").foregroundStyle(dim) }
+                                }.padding(7).background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:8))
+                            }
+                            Text("击球人待确认 \(groups.flatMap(\.hits).filter { $0.player == nil }.count) 拍").foregroundStyle(dim)
+                        }
+                    }
                 } else if let group,!showList {
                     HStack {
                         Text("第 \(group.id) 回合").font(.headline)
                         Spacer()
                         Text(group.mode).foregroundStyle(ice)
                     }
-                    HStack(alignment:.firstTextBaseline) {
-                        Text("\(group.hits.prefix { $0.time<=t }.count)").font(.system(size:32,weight:.heavy,design:.rounded)).foregroundStyle(gold)
-                        Text("/ \(group.hits.count) 拍 · 估算").foregroundStyle(dim)
-                    }
-                    if let person = hit?.player {
-                        if let q = map?.floor(person.foot) {
-                            Text(String(format:"站位 %.1f × %.1f 米",q.x,q.y)).monospacedDigit()
+                    HStack {
+                        VStack(alignment:.leading,spacing:5) {
+                            Text(hit.map(speed) ?? "等待击球").foregroundStyle(gold).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                            if let hit,hit.player != nil,map != nil,film.index(hit.time)>0 {
+                                Button("逐帧测拍速") {
+                                    firstPoint = nil
+                                    measuring = hit
+                                    jump(film.frames[film.index(hit.time)-1].time)
+                                }.foregroundStyle(ice)
+                            }
                         }
+                        Spacer(minLength:0)
+                        scissors(group)
                     }
                     courtView(film.frames[film.index(t)]).frame(height:58)
                     ScrollViewReader { proxy in
                         ScrollView {
                             LazyVStack(spacing:5) {
                                 ForEach(group.hits) { event in
-                                    Button { replay(event.time) } label: {
+                                    Button { jump(event.time+0.002) } label: {
                                         HStack(spacing:4) {
                                             Text(tick(event.time)).monospacedDigit()
                                             Text(event.player.map{"P\($0.id)"} ?? "?")
@@ -420,29 +449,29 @@ struct RallyStudio:View {
                         }.onChange(of:hit?.time) { if let hit { proxy.scrollTo(hit.time,anchor:.center) } }
                     }
                 } else {
-                    Text(showList ? "选择回合半速回看" : "回合间隙").foregroundStyle(ice)
+                    Text("剪刀另存 · 前后各留最多 1.5 秒").font(.caption2).foregroundStyle(dim)
                     ScrollView {
                         LazyVStack(spacing:9) {
                             ForEach(groups) { item in
-                                Button { replay(item.start) } label: {
-                                    VStack(spacing:5) {
-                                        HStack {
-                                            Text("第 \(item.id) 回合")
-                                            Spacer()
-                                            Text("\(item.hits.count) 拍").foregroundStyle(gold)
-                                        }
-                                        HStack {
-                                            Text(tick(item.start))
-                                            Spacer()
-                                            Text(item.mode)
-                                        }.foregroundStyle(dim)
-                                    }.padding(8).background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:7))
-                                }.foregroundStyle(.white)
+                                HStack(spacing:5) {
+                                    Button { replay(item.start) } label: {
+                                        VStack(alignment:.leading,spacing:4) {
+                                            HStack {
+                                                Image(systemName:"play.fill").foregroundStyle(gold)
+                                                Text("第 \(item.id) 回合").bold()
+                                                Spacer()
+                                                Text(item.mode).foregroundStyle(ice)
+                                            }
+                                            Text(tick(item.start)+" – "+tick(item.end)).monospacedDigit().foregroundStyle(dim)
+                                        }.lineLimit(1).minimumScaleFactor(0.68).padding(7).background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:7))
+                                    }.foregroundStyle(.white)
+                                    scissors(item)
+                                }
                             }
                         }
                     }
                 }
-                if !picking && solo == nil { Text(map == nil ? "未校准 · 球路为二维估算" : "估算 · 原点为远端左角").font(.caption2).foregroundStyle(dim) }
+                Text(map == nil ? "未校准 · 球路为二维估算" : "投影速度仅供参考 · 不含纵深").font(.caption2).foregroundStyle(dim)
             } else {
                 Spacer()
                 Text("\(Int(progress*100))%").font(.title.bold().monospacedDigit())
@@ -452,54 +481,14 @@ struct RallyStudio:View {
             }
         }.padding(10)
     }
-    private func personal(_ track:SoloTrack,_ t:Double,_ film:MatchFilm)->some View {
-        let events = onlySmashes ? track.smashes : track.hits
-        let visible = track.people[film.index(t)] != nil
-        return VStack(alignment:.leading,spacing:7) {
+    private func cue(_ title:String,_ count:Int?,_ time:Double)->some View {
+        Button { replay(time) } label: {
             HStack {
-                Text(visible ? "跟踪中" : "未跟踪此段").foregroundStyle(visible ? ice : gold)
+                Text(title+(count.map { " · \($0)" } ?? ""))
                 Spacer()
-                if !visible { Button("接着选") { player.pause(); picking = true }.foregroundStyle(ice) }
-            }
-            HStack(spacing:5) {
-                metric("击球",track.hits,t,false)
-                metric("杀球含点杀",track.smashes,t,true)
-            }
-            Text("当前 / 跟踪片段合计 · 估算").foregroundStyle(dim).font(.caption2)
-            if let watch,watch.matched {
-                Button(mine ? "✓ 已关联我的手表":"这是我 · 关联手表") { mine.toggle() }.foregroundStyle(ice)
-                if mine {
-                    let strokes = watch.shots.prefix { watch.seconds($0.time) <= t }
-                    let bpm = watch.nearby(t).map { String(Int($0.rounded())) } ?? "—"
-                    Text("手表 ♥ \(bpm)   挥拍 \(watch.hasMotion ? String(strokes.count) : "—")   杀球 \(watch.hasMotion ? String(strokes.filter(\.smash).count) : "—")").lineLimit(1).minimumScaleFactor(0.7)
-                }
-            } else { Text("无同期手表记录").foregroundStyle(dim) }
-            Divider()
-            ScrollView {
-                LazyVStack(spacing:6) {
-                    if events.isEmpty { Text("此片段暂无匹配的击球").foregroundStyle(dim) }
-                    ForEach(events) { h in
-                        Button { replay(h.time) } label: {
-                            HStack {
-                                Image(systemName:"play.circle")
-                                Text(tick(h.time)).monospacedDigit()
-                                Spacer()
-                                Text(h.kind)
-                            }.padding(6).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:6))
-                        }.foregroundStyle(h.time <= t && t-h.time < 1 ? gold : .white)
-                    }
-                }
-            }
+                Text(tick(time)).monospacedDigit().foregroundStyle(gold)
+            }.font(.caption2).foregroundStyle(.white)
         }
-    }
-    private func metric(_ name:String,_ hits:[RallyHit],_ t:Double,_ smash:Bool)->some View {
-        Button { onlySmashes = smash } label: {
-            VStack(spacing:2) {
-                Text(name).font(.caption2)
-                Text("\(hits.prefix { $0.time <= t }.count) / \(hits.count)").font(.headline.monospacedDigit())
-            }.frame(maxWidth:.infinity).padding(.vertical,6)
-                .background(onlySmashes == smash ? gold.opacity(0.16) : .white.opacity(0.06),in:RoundedRectangle(cornerRadius:8))
-        }.foregroundStyle(onlySmashes == smash ? gold : .white)
     }
     private func courtView(_ frame:RallyFrame)->some View {
         Canvas { ctx,size in

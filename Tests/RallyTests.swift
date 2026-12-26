@@ -38,6 +38,15 @@ import Foundation
         assert(second.people[2] == nil)
         let resumed = SoloTrack(film:film,groups:games,seed:moved,index:2,aspect:1.78,prior:second)
         assert(resumed.hits.map(\.time) == [0.1,2])
+        let rect = CourtMap([CGPoint.zero,CGPoint(x:1,y:0),CGPoint(x:1,y:1),CGPoint(x:0,y:1)])!
+        assert(rect.projectedSpeed(from:.zero,to:CGPoint(x:0.1,y:0),dt:0.05,foot:a.foot,aspect:1.78) == 44)
+        assert(rect.projectedSpeed(from:.zero,to:a.hip,dt:0,foot:a.foot,aspect:1.78) == nil)
+        let one = Exchange(id:1,hits:[hits[0]],mode:"双打")
+        let two = Exchange(id:2,hits:[hits[1]],mode:"双打")
+        let bothGroups = [one,two]
+        assert(one.cutRange(in:bothGroups,duration:3) == 0...1.05)
+        assert(two.cutRange(in:bothGroups,duration:3) == 1.05...3)
+        print("PASS projection scale, invalid timestamps, clip boundaries and adjacent rallies")
         print("PASS solo selection, ambiguous tap, occlusion, slot swap, gap, resume")
         print("PASS full and half court calibration, invalid corners, frame lookup, no audio-only contacts")
     }

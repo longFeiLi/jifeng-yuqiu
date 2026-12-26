@@ -400,3 +400,50 @@ struct SoloTrack {
         smashes = hits.filter { $0.kind == "杀球" || $0.kind == "点杀" }
     }
 }
+
+extension Exchange {
+    func cutRange(in groups:[Exchange],duration:Double)->ClosedRange<Double> {
+        let before = groups.last { $0.end < start }?.end ?? 0
+        let after = groups.first { $0.start > end }?.start ?? duration
+        let a = max(0,start-1.5,before == 0 ? 0 : (before+start)/2)
+        let b = min(duration,end+1.5,after == duration ? duration : (after+end)/2)
+        return a...max(a,b)
+    }
+}
+
+extension CourtMap {
+    // Image-plane scale at the hitter's depth, along the court width.
+    // The airborne shuttle itself must never be projected onto the floor.
+    func projectedSpeed(from a:CGPoint,to b:CGPoint,dt:Double,foot:CGPoint,aspect:Double)->Int? {
+        guard dt > 0.001,dt <= 0.16,aspect>0,let q = floor(foot),
+              (-1...7.1).contains(q.x),(-1.5...14.9).contains(q.y),
+              let x = floor(CGPoint(x:foot.x+0.001,y:foot.y)),
+              let y = floor(CGPoint(x:foot.x,y:foot.y+0.001)) else { return nil }
+        let dx = (x.x-q.x)/aspect,dy = y.x-q.x
+        let ex = (x.y-q.y)/aspect,ey = y.y-q.y
+        let scale = abs(dx*ey-dy*ex)*1000/hypot(ex,ey)
+        let speed = hypot((b.x-a.x)*aspect,b.y-a.y)*scale*3.6/dt
+        guard speed.isFinite,speed >= 1,speed < 600 else { return nil }
+        return Int(speed.rounded())
+    }
+}
+
+extension MatchFilm {
+    func shuttleSpeed(_ hit:RallyHit,aspect:Double)->Int? {
+        guard let court,let p = hit.player,!frames.isEmpty else { return nil }
+        let i = index(hit.time)
+        let samples = frames[i...].prefix { $0.time-hit.time <= 0.115 }.filter { $0.ball != nil }.prefix(3)
+        guard samples.count >= 3,let last = samples.last,let end = last.ball,
+              last.time-hit.time >= 0.025 else { return nil }
+        var previous = samples[0]
+        for frame in samples.dropFirst() {
+            guard let b = frame.ball,let a = previous.ball,frame.time-previous.time <= 0.07 else { return nil }
+            let fraction = (frame.time-previous.time)/(last.time-hit.time)
+            let dx = (b.x-a.x-(end.x-hit.point.x)*fraction)*aspect
+            let dy = b.y-a.y-(end.y-hit.point.y)*fraction
+            if hypot(dx,dy) > max(0.018,0.26*hypot((end.x-hit.point.x)*aspect,end.y-hit.point.y)) { return nil }
+            previous = frame
+        }
+        return court.projectedSpeed(from:hit.point,to:end,dt:last.time-hit.time,foot:p.foot,aspect:aspect)
+    }
+}

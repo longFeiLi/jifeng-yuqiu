@@ -230,3 +230,17 @@ private struct PeopleTracker {
         return output
     }
 }
+
+enum RallyCut {
+    static func render(source:URL,range:ClosedRange<Double>,to url:URL) async throws {
+        let asset = AVURLAsset(url:source)
+        guard let session = AVAssetExportSession(asset:asset,presetName:AVAssetExportPresetHighestQuality),
+              range.upperBound>range.lowerBound else { throw CocoaError(.fileWriteUnknown) }
+        session.timeRange = CMTimeRange(start:CMTime(seconds:range.lowerBound,preferredTimescale:60000),
+                                        end:CMTime(seconds:range.upperBound,preferredTimescale:60000))
+        session.outputFileType = .mov
+        session.outputURL = url
+        await session.export()
+        guard session.status == .completed else { throw session.error ?? CocoaError(.fileWriteUnknown) }
+    }
+}
