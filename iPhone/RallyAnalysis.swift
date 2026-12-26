@@ -321,19 +321,82 @@ struct PlayerReport:Identifiable {
 }
 
 extension Exchange {
-    static func table(_ groups:[Exchange],map:CourtMap?)->Data {
+    static func table(_ groups:[Exchange],map:CourtMap?,solo:SoloTrack? = nil)->Data {
+        let selected = solo.map { Set($0.hits.map(\.time)) }
         let posix = Locale(identifier:"en_US_POSIX")
         func decimal(_ value:Double)->String { String(format:"%.3f",locale:posix,value) }
         var text = "\u{FEFF}回合,模式估算,拍序,本回合估算拍数,视频秒,球员估算,技术推断,画面X比例,画面Y比例,站位X米,站位Y米,有同步声响\r\n"
         for group in groups {
             for (i,hit) in group.hits.enumerated() {
+                if let selected,!selected.contains(hit.time) { continue }
                 let foot = hit.player.flatMap { map?.floor($0.foot) }
                 let position = foot.map { [decimal($0.x),decimal($0.y)] } ?? ["",""]
                 let first = [String(group.id),group.mode,String(i+1),String(group.hits.count),decimal(hit.time)]
-                let detail = [hit.player.map { "P\($0.id)" } ?? "待确认",hit.kind,decimal(hit.point.x),decimal(hit.point.y)]
+                let label = selected == nil ? (hit.player.map { "P\($0.id)" } ?? "待确认") : "所选球员"
+                let detail = [label,hit.kind,decimal(hit.point.x),decimal(hit.point.y)]
                 text += (first+detail+position+[hit.audio ? "是" : "否"]).joined(separator:",")+"\r\n"
             }
         }
         return Data(text.utf8)
+    }
+}
+
+// A roster number belongs to a slot, not a person. Follow a tapped torso
+// both ways in time. Never bridge a long gap using that number alone.
+struct SoloTrack {
+    let people:[Int:RacketPlayer]
+    let hits:[RallyHit]
+    let smashes:[RallyHit]
+    static func pick(_ frame:RallyFrame,at point:CGPoint,aspect:Double)->RacketPlayer? {
+        let ranked = frame.players.map { p in
+            let x = (p.hip.x+p.shoulder.x)/2
+            let y = (p.hip.y+p.shoulder.y)/2
+            return (p,hypot((point.x-x)*aspect,point.y-y))
+        }.sorted { $0.1 < $1.1 }
+        guard let best = ranked.first,best.1 < max(0.058,best.0.height*1.32),
+              ranked.count == 1 || ranked[1].1-best.1 > 0.018 else { return nil }
+        return best.0
+    }
+    init(film:MatchFilm,groups:[Exchange],seed:RacketPlayer,index:Int,aspect:Double,prior:SoloTrack? = nil) {
+        var found = prior?.people ?? [:]
+        found[index] = seed
+        for step in [-1,1] {
+            var last = seed,previous = film.frames[index].time
+            var i = index+step
+            while film.frames.indices.contains(i) {
+                let frame = film.frames[i], dt = abs(frame.time-previous)
+                if dt > 0.85 { break }
+                let h = max(last.height,0.05)
+                var candidates = [(RacketPlayer,Double)]()
+                for p in frame.players where (p.id <= 2) == (seed.id <= 2) {
+                    let d = hypot((p.hip.x-last.hip.x)*aspect,p.hip.y-last.hip.y)
+                    let color = abs((seed.tone ?? 0)-(p.tone ?? 0))
+                    guard d < h*(0.49+dt*4),color < 0.31,dt < 0.32 || color < 0.15 else { continue }
+                    candidates.append((p,d/h+color*1.5))
+                }
+                candidates.sort { $0.1 < $1.1 }
+                if let best = candidates.first {
+                    if candidates.count > 1 && candidates[1].1-best.1 < 0.23 { break }
+                    // Require a reciprocal match. If the other player disappears,
+                    // both tracks must not collapse onto the remaining torso.
+                    let q = best.0.hip
+                    func gap(_ p:RacketPlayer)->Double { hypot((q.x-p.hip.x)*aspect,q.y-p.hip.y) }
+                    let previousFrame = film.frames[film.index(previous)]
+                    if previousFrame.players.contains(where:{ $0.id != last.id && gap($0) <= gap(last)+0.14*h }) { break }
+                    if dt > 0.15 && film.frames[i-step].players.contains(where:{ gap($0)<0.45*h }) { break }
+                    if let existing = found[i],existing.id != best.0.id { break }
+                    found[i] = best.0
+                    last = best.0
+                    previous = frame.time
+                }
+                i += step
+            }
+        }
+        people = found
+        hits = groups.flatMap(\.hits).filter { hit in
+            guard let p = hit.player,let selected = found[film.index(hit.time)] else { return false }
+            return p.id == selected.id && hypot((p.hip.x-selected.hip.x)*aspect,p.hip.y-selected.hip.y) < selected.height
+        }
+        smashes = hits.filter { $0.kind == "杀球" || $0.kind == "点杀" }
     }
 }

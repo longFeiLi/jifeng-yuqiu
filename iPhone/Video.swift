@@ -94,6 +94,7 @@ struct Clip: Identifiable {
             try FileManager.default.removeItem(at:clip.url)
             try? FileManager.default.removeItem(at:clip.analysisCache)
             UserDefaults.standard.removeObject(forKey:clip.cornerKey)
+            UserDefaults.standard.removeObject(forKey:clip.soloKey)
             UserDefaults.standard.removeObject(forKey:"review."+clip.id)
             try? FileManager.default.removeItem(at:URL.cachesDirectory.appendingPathComponent("impacts-v1-"+clip.id+".json"))
             reload()
@@ -651,7 +652,20 @@ enum AudioScan {
     }
 }
 
-private struct ReviewNotes:Codable {
+extension Clip {
+    func syncReports(_ length:Double) async throws -> [Report] {
+        let clip = self
+        let a = clip.start.addingTimeInterval(-30), b = clip.start.addingTimeInterval(length+30)
+        return !clip.hasCaptureTime ? [] : try await Task.detached {
+            try Archive.files().compactMap { file -> Report? in
+                let report = try Archive.read(file).report
+                return report.start < b && report.end > a ? report : nil
+            }
+        }.value
+    }
+}
+
+struct ReviewNotes:Codable {
     var manual:Bool?
     var delay = 0.0
     var marks:[Double] = []
@@ -822,13 +836,7 @@ struct ClipReview:View {
             let duration = try await AVURLAsset(url:clip.url).load(.duration)
             guard duration.seconds.isFinite,duration.seconds > 0 else { throw CocoaError(.fileReadCorruptFile) }
             length = duration.seconds
-            let a = clip.start.addingTimeInterval(-30), b = clip.start.addingTimeInterval(length+30)
-            reports = !clip.hasCaptureTime ? [] : try await Task.detached {
-                try Archive.files().compactMap { file -> Report? in
-                    let report = try Archive.read(file).report
-                    return report.start < b && report.end > a ? report : nil
-                }
-            }.value
+            reports = try await clip.syncReports(length)
             scanning = true
             update()
             await analyze()
