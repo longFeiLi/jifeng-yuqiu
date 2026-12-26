@@ -4,17 +4,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
 <style>
-*{box-sizing:border-box}body{margin:0;color:#203844;font:12px -apple-system,BlinkMacSystemFont,sans-serif;user-select:none}
+*{box-sizing:border-box}body{margin:0;color:#0f172a;font:12px -apple-system,BlinkMacSystemFont,sans-serif;user-select:none}
 header,section{display:flex;align-items:center;justify-content:space-between}header{font-weight:600;font-size:13px}
-time{font-variant-numeric:tabular-nums;color:#546c78}section{margin:12px 0 6px;border-radius:14px;padding:12px 9px;background:#f2f7f8}
-section div{display:grid;gap:4px;text-align:center;flex:1;color:#496471}
+time{font-variant-numeric:tabular-nums;color:#526176}section{margin:12px 0 6px;border-radius:14px;padding:12px 9px;background:#f4f7fb}
+section div{display:grid;gap:4px;text-align:center;flex:1;color:#526176}
 b{font-size:19px;font-variant-numeric:tabular-nums;color:var(--ink)}
 #plot{width:100%;height:280px;touch-action:pan-y}
-small{display:block;text-align:center;color:#59717d;font-size:11px}
+small{display:block;text-align:center;color:#526176;font-size:11px}
 </style></head><body>
 <header>时段对照 <time id="period"></time></header>
 <section>
-<div style="--ink:#d5325d">心率<b></b></div><div style="--ink:#007d77">挥拍<b></b></div>
+<div style="--ink:#d5325d">心率<b></b></div><div style="--ink:#2563eb">挥拍<b></b></div>
 <div style="--ink:#b45d12">杀球<b></b></div><div style="--ink:#5955ba">千卡<b></b></div>
 </section>
 <div id="plot"></div><small id="tip"></small>
@@ -23,20 +23,20 @@ small{display:block;text-align:center;color:#59717d;font-size:11px}
 const rows=/*DATA*/[];
 const plot=echarts.init(document.getElementById('plot'),null,{renderer:'svg'});
 const labels=['平均心率 · 次/分','挥拍 / 杀球 · 次','活动能量 · 千卡'];
-const colors=['#e93d69','#119b95','#746ade'];
+const colors=['#e93d69','#2563eb','#746ade'];
 const times=rows.map(r=>r.label.slice(0,5));
 const marks=[24,118,208];
 const grid=marks.map(top=>({left:31,right:13,top,height:49}));
 const axes=grid.map((_,i)=>({gridIndex:i,type:'category',data:times,axisTick:{show:false},axisLine:{show:false},
- axisLabel:{show:i===2,interval:Math.max(0,Math.ceil(rows.length/4)-1),hideOverlap:true,color:'#56727d',fontSize:10},
- axisPointer:{show:true,snap:true,label:{show:false},lineStyle:{color:'#688693',type:'dashed'}}}));
+ axisLabel:{show:i===2,interval:Math.max(0,Math.ceil(rows.length/4)-1),hideOverlap:true,color:'#526176',fontSize:10},
+ axisPointer:{show:true,snap:true,label:{show:false},lineStyle:{color:'#8794a8',type:'dashed'}}}));
 const gradient=(c)=>new echarts.graphic.LinearGradient(0,0,0,1,[{offset:0,color:c+'40'},{offset:1,color:c+'02'}]);
 const line=(i,k)=>({xAxisIndex:i,yAxisIndex:i,type:'line',data:rows.map(r=>r[k]),symbol:'circle',symbolSize:rows.length<10?5:2,
  itemStyle:{color:colors[i]},lineStyle:{width:2},areaStyle:{color:gradient(colors[i])},connectNulls:false});
 const bars=(k,color)=>({xAxisIndex:1,yAxisIndex:1,type:'bar',barMaxWidth:10,barGap:'-100%',itemStyle:{color,borderRadius:[2,2,0,0]},data:rows.map(r=>r[k])});
 plot.setOption({animation:false,grid,xAxis:axes,axisPointer:{link:[{xAxisIndex:'all'}]},
  title:marks.map((top,i)=>({top:top-24,left:0,padding:0,text:labels[i],textStyle:{fontSize:11,color:colors[i],fontWeight:600}})),
- yAxis:grid.map((_,i)=>({gridIndex:i,type:'value',scale:i===0,splitNumber:2,minInterval:i===1?1:0,axisLabel:{color:'#6b818a',fontSize:10},splitLine:{lineStyle:{color:'#e5eef1',type:'dashed'}}})),
+ yAxis:grid.map((_,i)=>({gridIndex:i,type:'value',scale:i===0,splitNumber:2,minInterval:i===1?1:0,axisLabel:{color:'#526176',fontSize:10},splitLine:{lineStyle:{color:'#e5eef1',type:'dashed'}}})),
  series:[line(0,'heart'),bars('swings',colors[1]),bars('smash','#ffab46'),line(2,'energy')]});
 function select(i){
  const r=rows[i];if(!r)return;

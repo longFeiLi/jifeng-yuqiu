@@ -34,7 +34,7 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
     @Published var start: Date?
     @Published var pulse: Double?
     @Published var calories: Double?
-    @Published var message = "开启后开始一场羽毛球运动"
+    @Published var message = ""
     @Published var last: Game?
 
     @MainActor func toggle(_ on: Bool) {
@@ -201,7 +201,6 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
 @main struct RallyWatch: App {
     init() { Transfer.shared.connect() }
     @StateObject private var recorder = Recorder()
-    @State private var syncStatus = ""
     @State private var page = 2
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
@@ -214,38 +213,47 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
                         WatchLiveMetrics(start:recorder.start,now:context.date,
                                          pulse:recorder.pulse,calories:recorder.calories,stats:stats).tag(0)
                         ScrollView { Dashboard(stats:stats,compact:true,showGoal:false) }.tag(1)
-                        VStack(spacing:14) {
-                            if recorder.retry {
-                                action("arrow.clockwise",label:"重试保存",color:.orange) { recorder.persist() }
-                                Text("重试保存").font(.caption)
-                            } else {
-                                action(active ? "stop.fill" : "play.fill",label:active ? "结束并保存" : "开始训练",
-                                       color:active ? .orange : .mint) { recorder.toggle(!active) }
-                                Text(active ? "结束并保存" : "开始训练").font(.caption)
-                            }
-                            if !active && !recorder.busy && !recorder.retry {
-                                action("arrow.triangle.2.circlepath",label:"同步到手机",color:.teal) {
-                                    Transfer.shared.send(replay:true)
+                        VStack(spacing:6) {
+                            Image("logo-jifeng").resizable().scaledToFit()
+                                .frame(width:35,height:39).padding(4)
+                                .background(.white,in:RoundedRectangle(cornerRadius:12))
+                                .accessibilityLabel("疾风")
+                            HStack(spacing:16) {
+                                if recorder.retry {
+                                    action("arrow.clockwise",label:"重试保存",color:.orange) { recorder.persist() }
+                                } else {
+                                    action(active ? "stop.fill" : "play.fill",label:active ? "结束并保存" : "开始训练",
+                                           color:active ? RallyPalette.red : RallyPalette.blue) { recorder.toggle(!active) }
+                                }
+                                if !active && !recorder.busy && !recorder.retry {
+                                    action("arrow.triangle.2.circlepath",label:"同步到手机",color:RallyPalette.watchCard) {
+                                        Transfer.shared.send(replay:true)
+                                    }
                                 }
                             }
-                            if recorder.busy { ProgressView() }
-                            if !active { Text(recorder.message).font(.caption2).foregroundStyle(.secondary) }
+                            if !active && !recorder.message.isEmpty {
+                                Text(recorder.message).font(.system(size:11)).foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
+                            }
                         }.tag(2)
                     }.tabViewStyle(.page(indexDisplayMode:.always))
                         .frame(width:geometry.size.width,height:geometry.size.height)
                 }
             }
             .onChange(of:recorder.start) { page = recorder.start == nil ? 2 : 0 }
-            .onReceive(NotificationCenter.default.publisher(for:Transfer.changed)) { syncStatus = $0.object as? String ?? "" }
             .onChange(of:phase) { if phase == .active && recorder.start == nil { Transfer.shared.send() } }
         }
     }
     private func action(_ icon: String,label: String,color: Color,perform: @escaping () -> Void) -> some View {
         Button(action:perform) {
-            Image(systemName:icon).font(.system(size:18,weight:.semibold))
-                .frame(width:44,height:44)
-        }.buttonStyle(.plain).foregroundStyle(color)
-            .background(color.opacity(0.18),in:Circle())
+            VStack(spacing:5) {
+                Group {
+                    if recorder.busy { ProgressView().controlSize(.small) }
+                    else { Image(systemName:icon).font(.system(size:18,weight:.semibold)) }
+                }.frame(width:44,height:44).background(color.gradient,in:Circle())
+                Text(label).font(.system(size:11,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+            }.frame(minWidth:56)
+        }.buttonStyle(.plain).foregroundStyle(.white)
             .disabled(recorder.busy).accessibilityLabel(label)
     }
 }
@@ -268,23 +276,26 @@ private struct WatchLiveMetrics: View {
     var body: some View {
         VStack(spacing:5) {
             HStack(spacing:5) {
-                metric("用时","timer",duration,"",.mint)
-                metric("心率","heart.fill",number(pulse),"次/分",.pink)
+                metric("用时","timer",duration,"",RallyPalette.lightBlue)
+                metric("心率","heart.fill",number(pulse),"次/分",RallyPalette.red)
             }
             HStack(spacing:5) {
-                metric("热量","flame.fill",number(calories),"千卡",.purple)
-                metric("估算杀球","figure.badminton",stats.swings == nil ? "—" : String(stats.smash),"次",.orange)
+                metric("热量","flame.fill",number(calories),"千卡",.orange)
+                metric("估算杀球","figure.badminton",stats.swings == nil ? "—" : String(stats.smash),"次",RallyPalette.lightBlue)
             }
         }
     }
     private func metric(_ title: String,_ icon: String,_ value: String,_ unit: String,_ color: Color) -> some View {
         VStack(spacing:3) {
-            Image(systemName:icon).font(.system(size:12)).foregroundStyle(color)
+            HStack(spacing:3) {
+                Image(systemName:icon).font(.system(size:11)).foregroundStyle(color)
+                Text(title).font(.system(size:10,weight:.medium)).foregroundStyle(.white.opacity(0.85))
+            }.lineLimit(1).minimumScaleFactor(0.75)
             Text(value).font(.system(size:23,weight:.semibold,design:.rounded))
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
-            Text(unit.isEmpty ? title : unit).font(.system(size:9)).foregroundStyle(.secondary)
+            Text(unit.isEmpty ? (duration.count > 5 ? "时:分:秒" : "分:秒") : unit).font(.system(size:9)).foregroundStyle(.secondary)
         }.frame(maxWidth:.infinity,maxHeight:.infinity).padding(.vertical,4)
-            .background(Color.white.opacity(0.08),in:RoundedRectangle(cornerRadius:13))
+            .background(RallyPalette.watchCard,in:RoundedRectangle(cornerRadius:13))
             .accessibilityElement(children:.ignore).accessibilityLabel("\(title) \(value) \(unit)")
     }
 }

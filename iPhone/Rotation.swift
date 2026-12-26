@@ -254,13 +254,13 @@ final class DrawStore: ObservableObject {
     }
 }
 
-private let primaryBlue = Color(red:0.145,green:0.388,blue:0.922)
-private let scoreRed = Color(red:1,green:0.255,blue:0.424)
-private let slate = Color(red:0.32,green:0.38,blue:0.46)
-private let courtWash = Color(red:0.957,green:0.969,blue:0.984)
-private let drawAction = LinearGradient(colors:[primaryBlue,Color(red:0.11,green:0.3,blue:0.84)],startPoint:.topLeading,endPoint:.bottomTrailing)
+let primaryBlue = Color(red:0.145,green:0.388,blue:0.922)
+let scoreRed = Color(red:1,green:0.255,blue:0.424)
+let slate = Color(red:0.32,green:0.38,blue:0.46)
+let courtWash = Color(red:0.957,green:0.969,blue:0.984)
+let drawAction = LinearGradient(colors:[primaryBlue,Color(red:0.11,green:0.3,blue:0.84)],startPoint:.topLeading,endPoint:.bottomTrailing)
 
-private extension View {
+extension View {
     func courtPanel() -> some View {
         padding(15).background(.white,in:RoundedRectangle(cornerRadius:17))
             .shadow(color:.black.opacity(0.045),radius:6,y:3)
@@ -273,6 +273,20 @@ private extension View {
         #endif
     }
 }
+struct ClubHeader: View {
+    var category = "羽球训练"
+    let title:String
+    var body: some View {
+        HStack(spacing:14) {
+            Image("logo-jifeng").resizable().scaledToFit().frame(width:42,height:46).accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:4) {
+                Text("疾风俱乐部 · \(category)").font(.caption.bold()).foregroundStyle(primaryBlue)
+                Text(title).font(.title3.bold())
+            }
+        }
+    }
+}
+
 extension DrawMode: Identifiable {
     var id: String { rawValue }
     var defaultRounds: Int {
@@ -342,13 +356,7 @@ struct RotationHome: View {
         NavigationStack(path:$path) {
             ScrollView {
                 VStack(alignment:.leading,spacing:12) {
-                    HStack(spacing:14) {
-                        Image("logo-jifeng").resizable().scaledToFit().frame(width:42,height:46).accessibilityHidden(true)
-                        VStack(alignment:.leading,spacing:5) {
-                            Text("疾风俱乐部 · 羽球轮转").font(.caption.bold()).foregroundStyle(primaryBlue)
-                            Text("迎风上场，痛快打一局").font(.title3.bold())
-                        }
-                    }
+                    ClubHeader(category:"羽球轮转",title:"迎风上场，痛快打一局")
                     if let current = store.events.first(where:{ !$0.complete }) {
                         NavigationLink(value:RotationRoute.event(current.id)) {
                             HStack {

@@ -2,16 +2,9 @@ import SwiftUI
 import Charts
 import UniformTypeIdentifiers
 
-private let ink = Color(red:0.08,green:0.18,blue:0.24)
-private let teal = Color(red:0,green:0.44,blue:0.44)
-private let coral = Color(red:0.86,green:0.2,blue:0.32)
-private let wash = LinearGradient(colors:[Color(red:0.82,green:0.95,blue:0.97),Color(red:1,green:0.94,blue:0.94)],startPoint:.top,endPoint:.bottom)
-extension View {
-    func card() -> some View {
-        padding(18).frame(maxWidth:.infinity,alignment:.leading)
-            .background(.white.opacity(0.92),in:RoundedRectangle(cornerRadius:22))
-    }
-}
+private let ink = RallyPalette.navy
+private let coral = Color(red:0.82,green:0.14,blue:0.29)
+
 func number(_ n: Double?) -> String { n.map { String(Int($0.rounded())) } ?? "—" }
 func elapsed(_ t: Double) -> String {
     let s = Int(t)
@@ -27,7 +20,7 @@ func clock(_ d: Date) -> String { d.formatted(.dateTime.hour(.twoDigits(amPM:.om
     }
     var body: some Scene {
         WindowGroup {
-            PhoneTabs().foregroundStyle(ink).tint(teal).preferredColorScheme(.light)
+            PhoneTabs().foregroundStyle(ink).tint(primaryBlue).preferredColorScheme(.light)
                 .environment(\.locale,Locale(identifier:"zh_CN"))
                 #if os(macOS)
                 .frame(minWidth:410,idealWidth:470,minHeight:640,idealHeight:820)
@@ -37,18 +30,23 @@ func clock(_ d: Date) -> String { d.formatted(.dateTime.hour(.twoDigits(amPM:.om
 }
 
 struct PhoneTabs: View {
+    @State private var selection = 0
     var body: some View {
-        TabView {
-            History().tabItem { Label("今日",systemImage:"chart.bar.fill") }
-            History(history:true).tabItem { Label("记录",systemImage:"list.bullet.rectangle") }
-            RotationHome().tabItem { Label("轮转",systemImage:"arrow.triangle.2.circlepath") }
-            BackupView().tabItem { Label("导入导出",systemImage:"square.and.arrow.up.on.square") }
+        TabView(selection:$selection) {
+            History(openRecords:{ selection = 1 }).tag(0).tabItem { Label("今日",systemImage:"chart.bar.fill") }
+            History(history:true).tag(1).tabItem { Label("记录",systemImage:"list.bullet.rectangle") }
+            RotationHome().tag(2).tabItem { Label("轮转",systemImage:"arrow.triangle.2.circlepath") }
+            BackupView().tag(3).tabItem { Label("导入导出",systemImage:"square.and.arrow.up.on.square") }
         }
     }
 }
 
 struct History: View {
-    init(history: Bool = false) { _history = State(initialValue:history) }
+    let openRecords: () -> Void
+    init(history: Bool = false,openRecords:@escaping () -> Void = {}) {
+        _history = State(initialValue:history)
+        self.openRecords = openRecords
+    }
     @State private var today = CourtStats()
     @State private var sessions = [UUID:CourtStats]()
     @State private var history = false
@@ -98,12 +96,12 @@ struct History: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
-                    Label("疾风羽球   /   RALLY",systemImage:"figure.badminton").font(.headline).foregroundStyle(teal)
                     HStack {
+                        ClubHeader(title:history ? "运动记录" : "今日训练")
                         Spacer()
                         #if os(iOS)
                         if loading { ProgressView() }
-                        else { Button("刷新",systemImage:"arrow.clockwise"){ Task { await refresh() } } }
+                        else { Button("刷新",systemImage:"arrow.clockwise"){ Task { await refresh() } }.labelStyle(.iconOnly).foregroundStyle(primaryBlue).frame(width:44,height:44).background(.white,in:Circle()) }
                         #endif
                     }
                     #if os(macOS)
@@ -116,14 +114,14 @@ struct History: View {
                         }
                         Text("仅演示 · 1 秒模拟 1 分钟，关闭后生成一场，退出后清空。").font(.callout)
                         Button("生成 3 小时 9 分钟示例"){ add(11340) }.disabled(since != nil).buttonStyle(.borderedProminent)
-                    }.card()
+                    }.courtPanel()
                     #endif
                     if !error.isEmpty { Text(error).foregroundStyle(coral) }
                     NavigationLink {
                         TrainingSummary(games:games)
                     } label: {
                         HStack {
-                            Image(systemName:"figure.badminton").font(.title)
+                            Image(systemName:"chart.bar.xaxis").font(.title2).frame(width:44,height:44).background(.white.opacity(0.18),in:RoundedRectangle(cornerRadius:13))
                             VStack(alignment:.leading,spacing:5) {
                                 Text("训练汇总").font(.headline)
                                 let month = MonthTotal(games,date:Date())
@@ -132,27 +130,27 @@ struct History: View {
                             Spacer()
                             Image(systemName:"chevron.right")
                         }.padding(18).foregroundStyle(.white)
-                         .background(LinearGradient(colors:[Color.indigo,Color(red:0.14,green:0.08,blue:0.25)],startPoint:.trailing,endPoint:.leading),in:RoundedRectangle(cornerRadius:20))
+                         .background(drawAction,in:RoundedRectangle(cornerRadius:20))
                     }.buttonStyle(.plain)
                     if !history {
                         HStack {
                             Text(Date.now.formatted(.dateTime.month().day().weekday())).font(.headline)
                             Spacer()
-                            Text("已记录 \(today.games) 场").foregroundStyle(teal)
+                            Text("已记录 \(today.games) 场").foregroundStyle(primaryBlue)
                         }
                         Dashboard(stats:today)
                         if !games.isEmpty {
-                            Button("查看运动记录"){ history = true }.buttonStyle(.borderedProminent)
+                            Button("查看运动记录",action:openRecords).buttonStyle(.borderedProminent).foregroundStyle(.white)
                         }
                     }
                     if games.isEmpty && !loading {
                         VStack(alignment:.leading,spacing:10) {
-                            Text("还没有可见的场次").font(.headline)
-                            Text("在手表上点击开始训练，打完球后点击结束并保存。每场训练对应一条记录。")
+                            Label("暂无训练记录",systemImage:"applewatch").font(.headline).foregroundStyle(primaryBlue)
+                            Text("在手表上开始训练，结束并保存后，记录会同步到这里。")
                             #if os(iOS)
-                            Text("已记录？请等待手表传输，或在手表上点重传。报表仅存本机。").font(.footnote)
+                            Text("若未同步，可点手表上的同步按钮重传。").font(.footnote)
                             #endif
-                        }.card()
+                        }.courtPanel()
                     }
                     if history {
                         #if os(iOS)
@@ -168,9 +166,9 @@ struct History: View {
                                         Spacer()
                                         Image(systemName:"chevron.right")
                                     }
-                                    if let name = courts[game.id], !name.isEmpty { Text(name).foregroundStyle(teal) }
+                                    if let name = courts[game.id], !name.isEmpty { Text(name).foregroundStyle(primaryBlue) }
                                     HStack {
-                                        Text(elapsed(game.duration)).font(.title2.bold().monospacedDigit()).foregroundStyle(teal)
+                                        Text(elapsed(game.duration)).font(.title2.bold().monospacedDigit()).foregroundStyle(primaryBlue)
                                         Spacer()
                                         Text(number(game.energy)+" 千卡")
                                     }
@@ -187,12 +185,12 @@ struct History: View {
                                         Text("挥拍 · 杀球 · 最大拍速（估算）").font(.caption).foregroundStyle(.secondary)
                                     }
 
-                                }.card()
+                                }.courtPanel()
                             }.buttonStyle(.plain)
                         }
                     }
                 }.padding(20)
-            }.background(wash.ignoresSafeArea())
+            }.background(courtWash.ignoresSafeArea())
             #if os(iOS)
             .task { await refresh() }
             .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in Task { await refresh() } }
@@ -218,7 +216,7 @@ struct Details: View {
                 if let report {
                     #if os(iOS)
                     CourtName(game:game)
-                    Text(report.healthID == nil ? "本地记录 · 健康写入未确认" : "已写入 Apple 健康").font(.caption).foregroundStyle(teal)
+                    Text(report.healthID == nil ? "本地记录 · 健康写入未确认" : "已写入 Apple 健康").font(.caption).foregroundStyle(primaryBlue)
                     #endif
                     let hours = report.hours
                     let part = selected == 0 ? report.total : hours[selected-1]
@@ -228,7 +226,7 @@ struct Details: View {
                                 Button(i == 0 ? "全场" : "第 \(i) 小时"){ selected = i }
                                     .buttonStyle(.plain).padding(.horizontal,14).padding(.vertical,9)
                                     .foregroundStyle(selected == i ? Color.white : ink)
-                                    .background(selected == i ? teal : Color.white,in:Capsule())
+                                    .background(selected == i ? primaryBlue : Color.white,in:Capsule())
                             }
                         }
                     }
@@ -237,7 +235,7 @@ struct Details: View {
                         Text(elapsed(stats.duration)).font(.title2.bold().monospacedDigit())
                         Spacer()
                         Text("平均拍速 " + number(stats.averageSpeed) + " km/h").font(.callout)
-                    }
+                    }.foregroundStyle(primaryBlue).courtPanel()
                     Dashboard(stats:stats,showGoal:false)
                     ChartPanel(report:report,part:part).id(selected)
                     Timeline(report:report,part:part).id(selected)
@@ -255,11 +253,11 @@ struct Details: View {
                                 }
                             }
                         }.font(.callout.monospacedDigit()).minimumScaleFactor(0.7)
-                    }.card()
+                    }.courtPanel()
                     Text("从开场起每 60 分钟分段，末段按实际时长。心率为样本算术平均值，单位为次/分。跨段活动能量按时间比例估算。— 表示无数据。").font(.footnote)
                 } else if error.isEmpty { ProgressView() } else { Text(error) }
             }.padding(20)
-        }.background(wash.ignoresSafeArea()).navigationTitle("单场分析")
+        }.background(courtWash.ignoresSafeArea()).navigationTitle("单场分析").compactTitle()
         .task {
             #if os(macOS)
             report = Demo.report(game.start,game.end,[game])
@@ -315,7 +313,7 @@ struct Timeline: View {
                     Text("心率取全场前后 10 秒内最近一次采样。千卡从开场累计至该时刻，按时间分摊，不能代表单拍消耗。").font(.caption).foregroundStyle(.secondary)
                 }
             }
-        }.card()
+        }.courtPanel()
     }
 }
 
@@ -328,7 +326,7 @@ struct ShotRow: View {
         Divider()
         HStack {
             Text(precise(shot.time)).monospacedDigit()
-            Text(shot.name).foregroundStyle(shot.smash ? coral : teal).bold()
+            Text(shot.name).foregroundStyle(shot.smash ? coral : primaryBlue).bold()
             Spacer()
             Text(number(shot.speed)+" km/h")
         }.font(.callout)
@@ -394,7 +392,7 @@ private struct ChartPanel: View {
                 }.frame(height:160)
             }
             if part.beats.isEmpty { Text("未收到心率，请检查授权和佩戴情况。").font(.caption) }
-        }.card()
+        }.courtPanel()
     }
     private var chartHTML: String? {
         func asset(_ name: String, _ ext: String) -> String? {
@@ -442,7 +440,7 @@ private struct TrainingSummary: View {
     @State private var error = false
     @State private var loading = true
     private var month: MonthTotal { MonthTotal(games,date:date) }
-    private let accent = Color(red:0.74,green:0.65,blue:1)
+    private let accent = primaryBlue
     private var summary: String {
         "疾风羽球 · \(date.formatted(date:.abbreviated,time:.omitted))\n训练 \(stats.games) 次 · \(elapsed(stats.duration))\n本月 \(month.count) 次 · \(elapsed(month.seconds))\n平均心率 \(number(stats.mean)) BPM · \(number(stats.kcal)) 千卡\n估算挥拍 \(count(stats.swings ?? 0)) 次 · 高远球 \(count(stats.clear)) 次 · 杀球 \(count(stats.smash)) 次 · 最大连拍 \(count(stats.longest)) 次 · 最大拍速 \(number(stats.fastest)) km/h"
     }
@@ -458,7 +456,7 @@ private struct TrainingSummary: View {
                 if error { Text("无法读取运动记录，请返回刷新") }
                 else if loading { ProgressView() }
                 else {
-                    header
+                    header.courtPanel()
                     LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:3),alignment:.leading,spacing:22) {
                         metric("最大连拍",count(stats.longest),"次")
                         metric("卡路里",number(stats.kcal),"千卡")
@@ -469,9 +467,9 @@ private struct TrainingSummary: View {
                         metric("最大拍速",number(stats.fastest),"km/h")
                         metric("最高心率",number(stats.peak),"BPM")
                         metric("最低心率",number(stats.low),"BPM")
-                    }
+                    }.courtPanel()
                     Text("表现指数").font(.title3.bold())
-                    Radar(scores:stats.performance).frame(height:266)
+                    Radar(scores:stats.performance).frame(height:266).courtPanel()
                     DisclosureGroup("指数怎么算？") {
                         Text("五项均为自定义参考分，按完成比例计算，最高 100 分。爆发对应最大估算拍速 100 km/h，活跃对应每分钟 10 次挥拍，耐力对应训练 120 分钟，对抗对应最大连拍 20 次，进攻对应杀球占比 20%。缺少指标时不绘制多边形。").font(.footnote)
                     }.tint(accent)
@@ -482,8 +480,7 @@ private struct TrainingSummary: View {
                     Text("动作和拍速为估算。— 表示无数据。").font(.footnote).foregroundStyle(.secondary)
                 }
             }.padding(20)
-        }.background(LinearGradient(colors:[Color(red:0.22,green:0.14,blue:0.36),.black,.black],startPoint:.topTrailing,endPoint:.bottomLeading).ignoresSafeArea())
-            .foregroundStyle(.white).environment(\.colorScheme,.dark).navigationTitle("训练汇总")
+        }.background(courtWash.ignoresSafeArea()).navigationTitle("训练汇总").compactTitle()
             .task(id:date) {
                 loading = true
                 error = false
@@ -516,7 +513,7 @@ private struct TrainingSummary: View {
                     Text("\(stats.games) 次训练").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Image(systemName:"figure.badminton").font(.system(size:72)).foregroundStyle(accent.opacity(0.45))
+                Image("logo-jifeng").resizable().scaledToFit().frame(width:66,height:74).accessibilityHidden(true)
             }
             Text("本月已训练 \(month.count) 次").font(.headline).foregroundStyle(accent).padding(.top,12)
             Text("本月累计 \(Int(month.seconds)/3600) 小时 \(Int(month.seconds)/60%60) 分").foregroundStyle(.secondary)
@@ -535,14 +532,14 @@ private struct TrainingSummary: View {
         let total = stats.swings ?? 0
         return VStack(spacing:10) {
             HStack {
-                Text("● \(left)  \(count(n))").foregroundStyle(Color.cyan)
+                Text("● \(left)  \(count(n))").foregroundStyle(primaryBlue)
                 Spacer()
-                Text("\(right)  \(count(total-n)) ●").foregroundStyle(Color.orange)
+                Text("\(right)  \(count(total-n)) ●").foregroundStyle(coral)
             }.font(.callout)
             GeometryReader { geo in
                 ZStack(alignment:.leading) {
-                    Rectangle().fill(total > 0 ? Color.orange : Color.gray.opacity(0.3))
-                    Rectangle().fill(Color.cyan).frame(width:geo.size.width*CGFloat(n)/CGFloat(max(1,total)))
+                    Rectangle().fill(total > 0 ? coral : Color.gray.opacity(0.3))
+                    Rectangle().fill(primaryBlue).frame(width:geo.size.width*CGFloat(n)/CGFloat(max(1,total)))
                 }.clipShape(Capsule())
             }.frame(height:10)
         }
@@ -558,19 +555,19 @@ private struct Radar: View {
             let radius = min(center.x-38,center.y-34)
             ZStack {
                 ForEach(1...5,id:\.self) { ring in
-                    Circle().stroke(.white.opacity(0.22),style:StrokeStyle(lineWidth:1,dash:[4,4]))
+                    Circle().stroke(slate.opacity(0.28),style:StrokeStyle(lineWidth:1,dash:[4,4]))
                         .frame(width:radius*2*CGFloat(ring)/5).position(center)
                 }
                 Path { path in
                     for i in 0..<5 { path.move(to:center); path.addLine(to:point(center,i,radius)) }
-                }.stroke(.white.opacity(0.2))
+                }.stroke(slate.opacity(0.22))
                 if scores.compactMap({$0}).count == 5 {
                     let polygon = Path { path in
                         path.addLines((0..<5).map { point(center,$0,radius*CGFloat(scores[$0] ?? 0)/100) })
                         path.closeSubpath()
                     }
-                    polygon.fill(.purple.opacity(0.42))
-                    polygon.stroke(Color(red:0.79,green:0.69,blue:1),lineWidth:2)
+                    polygon.fill(primaryBlue.opacity(0.2))
+                    polygon.stroke(primaryBlue,lineWidth:2)
                 } else { Text("暂无完整数据").font(.caption) }
                 ForEach(0..<5,id:\.self) { i in
                     Text(labels[i]+"\n"+number(scores[i])).font(.caption.bold()).multilineTextAlignment(.center)
@@ -605,30 +602,52 @@ private struct BackupDocument: FileDocument {
 }
 
 private struct BackupView: View {
+    private func backupRow(_ title:String,_ note:String,_ symbol:String) -> some View {
+        HStack(spacing:12) {
+            Image(systemName:symbol).font(.title3.bold()).foregroundStyle(primaryBlue)
+                .frame(width:44,height:44).background(primaryBlue.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
+            VStack(alignment:.leading,spacing:4) {
+                Text(title).font(.headline)
+                Text(note).font(.caption).foregroundStyle(slate)
+            }
+            Spacer()
+            Image(systemName:"chevron.right").font(.caption).foregroundStyle(slate)
+        }.contentShape(Rectangle()).padding(.vertical,5)
+    }
+
     @State private var importing = false
     @State private var exporting = false
     @State private var document = BackupDocument()
     @State private var message = ""
     var body: some View {
         NavigationStack {
-            List {
-                Section("训练数据") {
-                    Button("导入训练记录",systemImage:"square.and.arrow.down") { importing = true }
-                    Button("导出全部记录",systemImage:"square.and.arrow.up") {
-                        do {
-                            let recordings = try Archive.files().map { try Archive.read($0) }
-                            let courts = Dictionary(uniqueKeysWithValues:recordings.map { ($0.game.id.uuidString,Archive.court($0.game.id)) })
-                            document = BackupDocument(data:try JSONEncoder().encode(TrainingBackup(recordings:recordings,courts:courts)))
-                            exporting = true
-                        } catch { message = "导出失败：" + error.localizedDescription }
-                    }
-                }
-                Section {
-                    Text("包含每场训练的心率、活动热量、逐拍识别结果、估算拍速和场地备注。可用于备份或导入模拟器；重复场次自动跳过。")
-                    Text("手表结束并保存后自动同步。导入文件不会写入 Apple 健康。")
-                }.font(.footnote).foregroundStyle(.secondary)
-                if !message.isEmpty { Section { Text(message) } }
-            }.navigationTitle("导入导出")
+            ScrollView {
+                VStack(alignment:.leading,spacing:18) {
+                    ClubHeader(title:"导入导出")
+                    VStack(alignment:.leading,spacing:12) {
+                        Button { importing = true } label: {
+                            backupRow("导入训练记录","从 JSON 备份恢复，自动跳过重复场次","square.and.arrow.down")
+                        }
+                        Divider()
+                        Button {
+                            do {
+                                let recordings = try Archive.files().map { try Archive.read($0) }
+                                let courts = Dictionary(uniqueKeysWithValues:recordings.map { ($0.game.id.uuidString,Archive.court($0.game.id)) })
+                                document = BackupDocument(data:try JSONEncoder().encode(TrainingBackup(recordings:recordings,courts:courts)))
+                                exporting = true
+                            } catch { message = "导出失败：" + error.localizedDescription }
+                        } label: {
+                            backupRow("导出全部记录","将训练记录保存为 JSON 文件","square.and.arrow.up")
+                        }
+                    }.buttonStyle(.plain).courtPanel()
+                    if !message.isEmpty { Text(message).foregroundStyle(primaryBlue).courtPanel() }
+                    VStack(alignment:.leading,spacing:10) {
+                        Label("备份内容",systemImage:"info.circle").font(.headline).foregroundStyle(ink)
+                        Text("心率、活动热量、逐拍识别、估算拍速和场地备注。轮转球局仅保存在本机。")
+                        Text("导入不会写入 Apple 健康。备份包含个人健康数据，请妥善保存。")
+                    }.font(.subheadline).foregroundStyle(slate).courtPanel()
+                }.padding(20)
+            }.background(courtWash.ignoresSafeArea())
             .fileImporter(isPresented:$importing,allowedContentTypes:[.json]) { result in
                 do {
                     let url = try result.get()
