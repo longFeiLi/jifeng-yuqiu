@@ -201,49 +201,55 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
 @main struct RallyWatch: App {
     init() { Transfer.shared.connect() }
     @StateObject private var recorder = Recorder()
-    @State private var page = 2
+    @State private var page = 0
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
         WindowGroup {
-            GeometryReader { geometry in
-                TimelineView(.periodic(from:.now,by:1)) { context in
-                    let active = recorder.start != nil
-                    let stats = recorder.stats(at:context.date,today:nil)
-                    TabView(selection:$page) {
-                        WatchLiveMetrics(start:recorder.start,now:context.date,
-                                         pulse:recorder.pulse,calories:recorder.calories,stats:stats).tag(0)
-                        ScrollView { Dashboard(stats:stats,compact:true,showGoal:false) }.tag(1)
-                        VStack(spacing:6) {
-                            Image("logo-jifeng").resizable().scaledToFit()
-                                .frame(width:35,height:39).padding(4)
-                                .background(.white,in:RoundedRectangle(cornerRadius:12))
-                                .accessibilityLabel("疾风")
-                            HStack(spacing:16) {
-                                if recorder.retry {
-                                    action("arrow.clockwise",label:"重试保存",color:.orange) { recorder.persist() }
-                                } else {
-                                    action(active ? "stop.fill" : "play.fill",label:active ? "结束并保存" : "开始训练",
-                                           color:active ? RallyPalette.red : RallyPalette.blue) { recorder.toggle(!active) }
-                                }
-                                if !active && !recorder.busy && !recorder.retry {
-                                    action("arrow.triangle.2.circlepath",label:"同步到手机",color:RallyPalette.watchCard) {
-                                        Transfer.shared.send(replay:true)
-                                    }
-                                }
-                            }
-                            if !active && !recorder.message.isEmpty {
-                                Text(recorder.message).font(.system(size:11)).foregroundStyle(.secondary)
-                                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
-                            }
-                        }.tag(2)
-                    }.tabViewStyle(.page(indexDisplayMode:.always))
-                        .frame(width:geometry.size.width,height:geometry.size.height)
+            Group {
+                if let start = recorder.start {
+                    TimelineView(.periodic(from:start,by:1)) { context in
+                        let stats = recorder.stats(at:context.date,today:nil)
+                        TabView(selection:$page) {
+                            WatchLiveMetrics(start:start,now:context.date,
+                                             pulse:recorder.pulse,calories:recorder.calories,stats:stats).tag(0)
+                            ScrollView { Dashboard(stats:stats,compact:true,showGoal:false) }.tag(1)
+                            controls(active:true).tag(2)
+                        }.tabViewStyle(.page(indexDisplayMode:.always))
+                    }
+                } else {
+                    controls(active:false).frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
             }
-            .onChange(of:recorder.start) { page = recorder.start == nil ? 2 : 0 }
+            .onChange(of:recorder.start) { page = 0 }
             .onChange(of:phase) { if phase == .active && recorder.start == nil { Transfer.shared.send() } }
         }
     }
+    private func controls(active: Bool) -> some View {
+        VStack(spacing:6) {
+            Image("logo-jifeng").resizable().scaledToFit()
+                .frame(width:35,height:39).padding(4)
+                .background(.white,in:RoundedRectangle(cornerRadius:12))
+                .accessibilityLabel("疾风")
+            HStack(spacing:16) {
+                if recorder.retry {
+                    action("arrow.clockwise",label:"重试保存",color:.orange) { recorder.persist() }
+                } else {
+                    action(active ? "stop.fill" : "play.fill",label:active ? "结束并保存" : "开始训练",
+                           color:active ? RallyPalette.red : RallyPalette.blue) { recorder.toggle(!active) }
+                }
+                if !active && !recorder.busy && !recorder.retry {
+                    action("arrow.triangle.2.circlepath",label:"同步到手机",color:RallyPalette.watchCard) {
+                        Transfer.shared.send(replay:true)
+                    }
+                }
+            }
+            if !active && !recorder.message.isEmpty {
+                Text(recorder.message).font(.system(size:11)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
+            }
+        }
+    }
+
     private func action(_ icon: String,label: String,color: Color,perform: @escaping () -> Void) -> some View {
         Button(action:perform) {
             VStack(spacing:5) {
