@@ -199,7 +199,17 @@ private let courtTeal = Color(red:0,green:0.44,blue:0.44)
 private let courtWash = LinearGradient(colors:[Color(red:0.82,green:0.95,blue:0.97),Color(red:1,green:0.94,blue:0.94)],startPoint:.top,endPoint:.bottom)
 private let drawAction = LinearGradient(colors:[Color(red:0.14,green:0.08,blue:0.25),.indigo],startPoint:.leading,endPoint:.trailing)
 
-extension DrawMode {
+extension DrawMode: Identifiable {
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .singles: "figure.badminton"
+        case .rotation: "arrow.triangle.2.circlepath"
+        case .fixed: "person.2.fill"
+        case .ab: "arrow.left.arrow.right"
+        case .mixed: "person.2.badge.plus"
+        }
+    }
     var defaultRounds: Int {
         switch self {
         case .singles: 4
@@ -210,11 +220,11 @@ extension DrawMode {
     }
     var summary: String {
         switch self {
-        case .rotation: "4 人起 · 双打轮换搭档和对手"
-        case .singles: "2 人起 · 一对一轮换对手"
-        case .fixed: "2 队起 · 搭档固定，按队排名"
-        case .ab: "两组各 2 人起 · 同序号互为对手"
-        case .mixed: "男女各 2 人起 · 自动搭配混双"
+        case .rotation: "4 人起 · 轮换搭档"
+        case .singles: "2 人起 · 轮换对手"
+        case .fixed: "2 队起 · 按队排名"
+        case .ab: "每组 2 人起 · 对位"
+        case .mixed: "男女各 2 人起"
         }
     }
     var accent: Color {
@@ -254,58 +264,101 @@ private struct CourtPreview: View {
     }
 }
 
+private enum RotationRoute: Hashable {
+    case history, event(UUID)
+}
+
+private struct RotationTile: View {
+    let mode: DrawMode?
+    var count = 0
+    private var color: Color { mode?.accent ?? courtTeal }
+    var body: some View {
+        Color.clear.aspectRatio(1,contentMode:.fit)
+            .overlay {
+                VStack(alignment:.leading,spacing:6) {
+                    HStack(alignment:.top) {
+                        Image(systemName:mode?.symbol ?? "clock.arrow.circlepath")
+                            .font(.system(size:25,weight:.semibold))
+                            .foregroundStyle(color)
+                            .frame(width:48,height:48)
+                            .background(color.opacity(0.12),in:RoundedRectangle(cornerRadius:16))
+                        Spacer()
+                        Image(systemName:"arrow.up.right").font(.subheadline.bold())
+                            .foregroundStyle(color.opacity(0.8))
+                    }
+                    Spacer(minLength:0)
+                    Text(mode?.label ?? "我的球局").font(.title3.bold())
+                        .lineLimit(1).minimumScaleFactor(0.72)
+                    Text(mode?.summary ?? "已保存 \(count) 场球局")
+                        .font(.subheadline).foregroundStyle(Color(red:0.28,green:0.36,blue:0.43))
+                        .lineLimit(2).minimumScaleFactor(0.8)
+                }.padding(16)
+            }
+            .background(LinearGradient(colors:[.white,color.opacity(0.065)],startPoint:.topLeading,endPoint:.bottomTrailing))
+            .background(.white)
+            .clipShape(RoundedRectangle(cornerRadius:24))
+            .overlay { RoundedRectangle(cornerRadius:24).strokeBorder(.white,lineWidth:1.5) }
+            .shadow(color:color.opacity(0.07),radius:9,y:5)
+            .contentShape(Rectangle())
+            .accessibilityElement(children:.combine)
+    }
+}
+
 struct RotationHome: View {
     @StateObject private var store = DrawStore()
-    @State private var path = [UUID]()
-    @State private var selected = DrawMode.rotation
-    @State private var creating = false
+    @State private var path = [RotationRoute]()
+    @State private var creating: DrawMode?
     @State private var removing: DrawEvent?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         NavigationStack(path:$path) {
             ScrollView {
-                VStack(alignment:.leading,spacing:16) {
-                    Label("疾风羽球   /   RALLY",systemImage:"figure.badminton")
-                        .font(.headline).foregroundStyle(courtTeal)
-                    Text("选择轮转模式").font(.title.bold())
-                    VStack(spacing:10) {
+                VStack(alignment:.leading,spacing:20) {
+                    HStack {
+                        Text("轮转").font(.largeTitle.bold())
+                        Spacer()
+                        Label("RALLY",systemImage:"figure.badminton")
+                            .font(.headline).foregroundStyle(courtTeal)
+                    }
+                    Text("选择模式，新建球局").font(.subheadline.weight(.medium)).foregroundStyle(courtTeal)
+                        .padding(.top,-12)
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:14),count:typeSize.isAccessibilitySize ? 1 : 2),spacing:14) {
                         ForEach(DrawMode.allCases,id:\.self) { mode in
-                            modeButton(mode)
+                            Button { creating = mode } label: {
+                                RotationTile(mode:mode)
+                            }.buttonStyle(.plain)
                         }
+                        NavigationLink(value:RotationRoute.history) {
+                            RotationTile(mode:nil,count:store.events.count)
+                        }.buttonStyle(.plain)
                     }
-                    Button { creating = true } label: {
-                        HStack {
-                            Image(systemName:"plus.circle.fill")
-                            Text("新建球局").bold()
-                            Spacer()
-                            Text(selected.label).font(.subheadline)
-                            Image(systemName:"chevron.right").font(.caption.bold())
-                        }
-                        .padding(18).foregroundStyle(.white)
-                        .background(drawAction,in:RoundedRectangle(cornerRadius:18))
-                    }.buttonStyle(.plain)
-                    Text("我的球局").font(.title3.bold()).padding(.top,6)
-                    if store.events.isEmpty {
-                        Label("暂无球局，生成对阵后会保存在这里。",systemImage:"calendar")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    ForEach(store.events) { event in
-                        eventCard(event)
-                    }
-                    Text("球局仅保存在本机，不参与训练记录的导入导出。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }.padding(20)
+                }.padding(20).frame(maxWidth:560)
             }.background(courtWash.ignoresSafeArea())
-            .navigationDestination(for:UUID.self) { id in
-                if let event = store.events.first(where:{$0.id == id}) {
-                    DrawDetails(store:store,original:event)
+            .navigationDestination(for:RotationRoute.self) { route in
+                switch route {
+                case .history:
+                    ScrollView {
+                        LazyVStack(spacing:12) {
+                            if store.events.isEmpty {
+                                ContentUnavailableView("还没有球局",systemImage:"calendar",description:Text("返回轮转页选择模式，生成对阵后即可在这里查看。"))
+                            }
+                            ForEach(store.events) { event in eventCard(event) }
+                            Text("球局仅保存在本机，不参与训练记录的导入导出。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }.padding(20)
+                    }.background(courtWash.ignoresSafeArea()).navigationTitle("我的球局")
+                case .event(let id):
+                    if let event = store.events.first(where:{$0.id == id}) {
+                        DrawDetails(store:store,original:event)
+                    }
                 }
             }
-            .sheet(isPresented:$creating) {
-                DrawSetup(mode:selected) { event in
+            .sheet(item:$creating) { mode in
+                DrawSetup(mode:mode) { event in
                     try store.save(event)
-                    selected = event.rules.mode
-                    creating = false
-                    path.append(event.id)
+                    creating = nil
+                    path.append(.event(event.id))
                 }
             }
             .alert("删除这场轮转？",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),presenting:removing) { event in
@@ -319,33 +372,10 @@ struct RotationHome: View {
             } message: { Text(store.error ?? "") }
         }
     }
-    private func modeButton(_ mode: DrawMode) -> some View {
-        let active = mode == selected
-        return Button { selected = mode } label: {
-            HStack(spacing:12) {
-                CourtPreview(mode:mode)
-                VStack(alignment:.leading,spacing:4) {
-                    Text(mode.label).font(.headline)
-                    Text(mode.summary).font(.caption).foregroundStyle(Color(red:0.26,green:0.36,blue:0.43))
-                        .fixedSize(horizontal:false,vertical:true)
-                }
-                Spacer(minLength:0)
-                Image(systemName:active ? "checkmark.circle.fill" : "circle")
-                    .font(.title3).foregroundStyle(active ? courtTeal : .gray.opacity(0.45))
-            }
-            .padding(13)
-            .background(.white.opacity(active ? 1 : 0.86),in:RoundedRectangle(cornerRadius:18))
-            .overlay {
-                RoundedRectangle(cornerRadius:18).strokeBorder(active ? courtTeal : .clear,lineWidth:2)
-            }
-            .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
-    }
-
     private func eventCard(_ event:DrawEvent) -> some View {
         let finished = event.matches.filter(\.done).count
         return HStack {
-            NavigationLink(value:event.id) {
+            NavigationLink(value:RotationRoute.event(event.id)) {
                 VStack(alignment:.leading,spacing:7) {
                     Text(event.title).font(.headline)
                     Text("\(event.rules.mode.label) · \(event.rules.players.count) 人 · 已完成 \(finished)/\(event.matches.count) 局")
