@@ -60,6 +60,8 @@ struct Dashboard: View {
                 tile("卡路里","flame.fill",.orange,number(stats.kcal),"千卡")
                 tile("挥拍","tennis.racket",.blue,count(stats.swings ?? 0))
                 tile("最大拍速","bolt.fill",.indigo,number(stats.fastest),"km/h")
+                tile("杀球峰值","bolt.circle.fill",.pink,number(stats.fastestSmash),"km/h")
+                tile("杀球均速","speedometer",.blue,number(stats.averageSmashSpeed),"km/h")
                 tile("高远球","arrow.up.forward",.cyan,count(stats.clear))
                 tile("最大连拍","infinity",.pink,count(stats.longest))
                 tile("正手","arrow.turn.up.right",.blue,count(stats.forehand))
@@ -70,7 +72,7 @@ struct Dashboard: View {
             if stats.partialMotion {
                 Text(stats.swings == nil ? "暂无动作采样" : "部分场次缺少动作采样").foregroundStyle(.orange).font(.caption)
             }
-            Text(compact ? "动作与拍速为估算" : "动作与拍速为估算值 · 心率单位为次/分")
+            Text(compact ? "估算拍速 · 非球速" : "杀球峰值和均速均为估算拍速，不代表羽毛球飞行速度。心率单位为次/分。")
                 .font(.caption).foregroundStyle(muted)
         }
     }

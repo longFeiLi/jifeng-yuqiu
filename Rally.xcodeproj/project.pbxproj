@@ -275,6 +275,7 @@
 		AB0000000000000000000013 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = JifengWatch;
 				CODE_SIGN_ENTITLEMENTS = AppleWatch/Watch.entitlements;
 				DEVELOPMENT_TEAM = 439G4KL5DX;
 				INFOPLIST_FILE = AppleWatch/Watch.plist;
@@ -292,6 +293,7 @@
 		AB0000000000000000000014 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = JifengWatch;
 				CODE_SIGN_ENTITLEMENTS = AppleWatch/Watch.entitlements;
 				DEVELOPMENT_TEAM = 439G4KL5DX;
 				INFOPLIST_FILE = AppleWatch/Watch.plist;

@@ -328,7 +328,7 @@ struct ShotRow: View {
             Text(precise(shot.time)).monospacedDigit()
             Text(shot.name).foregroundStyle(shot.smash ? coral : primaryBlue).bold()
             Spacer()
-            Text(number(shot.speed)+" km/h")
+            Text("拍速 "+number(shot.speed)+" km/h")
         }.font(.callout)
         HStack {
             Text("♥ "+number(beat?.bpm)+"  "+(beat.map { precise($0.time) } ?? "")).foregroundStyle(coral)
@@ -442,7 +442,7 @@ private struct TrainingSummary: View {
     private var month: MonthTotal { MonthTotal(games,date:date) }
     private let accent = primaryBlue
     private var summary: String {
-        "疾风羽球 · \(date.formatted(date:.abbreviated,time:.omitted))\n训练 \(stats.games) 次 · \(elapsed(stats.duration))\n本月 \(month.count) 次 · \(elapsed(month.seconds))\n平均心率 \(number(stats.mean)) BPM · \(number(stats.kcal)) 千卡\n估算挥拍 \(count(stats.swings ?? 0)) 次 · 高远球 \(count(stats.clear)) 次 · 杀球 \(count(stats.smash)) 次 · 最大连拍 \(count(stats.longest)) 次 · 最大拍速 \(number(stats.fastest)) km/h"
+        "疾风羽球 · \(date.formatted(date:.abbreviated,time:.omitted))\n训练 \(stats.games) 次 · \(elapsed(stats.duration))\n本月 \(month.count) 次 · \(elapsed(month.seconds))\n平均心率 \(number(stats.mean)) BPM · \(number(stats.kcal)) 千卡\n估算挥拍 \(count(stats.swings ?? 0)) 次 · 高远球 \(count(stats.clear)) 次 · 杀球 \(count(stats.smash)) 次 · 最大连拍 \(count(stats.longest)) 次 · 最高估算拍速 \(number(stats.fastest)) km/h · 杀球最高拍速 \(number(stats.fastestSmash)) km/h · 杀球平均拍速 \(number(stats.averageSmashSpeed)) km/h"
     }
     private func count(_ n: Int) -> String { stats.swings == nil ? "—" : String(n) }
     var body: some View {
@@ -467,7 +467,11 @@ private struct TrainingSummary: View {
                         metric("最大拍速",number(stats.fastest),"km/h")
                         metric("最高心率",number(stats.peak),"BPM")
                         metric("最低心率",number(stats.low),"BPM")
+                        metric("平均拍速",number(stats.averageSpeed),"km/h")
+                        metric("杀球峰值",number(stats.fastestSmash),"km/h")
+                        metric("杀球均速",number(stats.averageSmashSpeed),"km/h")
                     }.courtPanel()
+                    Text("拍速由持拍手腕角速度和假设的 0.60 米有效半径估算。杀球峰值和均速只统计识别为杀球的挥拍，不是羽毛球飞行速度。").font(.footnote).foregroundStyle(slate)
                     Text("表现指数").font(.title3.bold())
                     Radar(scores:stats.performance).frame(height:266).courtPanel()
                     DisclosureGroup("指数怎么算？") {

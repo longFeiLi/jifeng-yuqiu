@@ -94,6 +94,9 @@ struct Stroke: Identifiable, Codable {
     let smash: Bool
     let speed: Double
     var clear: Bool?
+    // rad/s. Absent in recordings made before 1.0.1.
+    var angularPeak: Double?
+    var gatedAngularPeak: Double?
     var name: String {
         (forehand ? "正手" : "反手") + (smash ? "杀球" : clear == true ? "高远球" : overhead ? "上手" : "下手")
     }
@@ -108,38 +111,89 @@ struct StrokeDetector {
     private var first: Date?
     private var peak: Frame?
     private var previous = Date.distantPast
-    private var samples = 0
+    private var lastQualified: Date?
     private var lastFrame = Date.distantPast
     private var armed = true
     private var quietSince: Date?
+    // The acceleration gate identifies a swing, but the fastest rotation may
+    // occur just before or after it. Keep only a short, contiguous neighborhood.
+    private var frames = [Frame]()
+    private var lead = [Frame]()
+    private static let neighborhood = 0.040
+    static let sampleInterval = 1.0 / 100
+    static let radius = 0.60
+
     mutating func ingest(_ f: Frame) -> Stroke? {
-        guard f.time > lastFrame, f.g.isFinite, f.angular.isFinite else { return nil }
+        guard f.time.timeIntervalSinceReferenceDate.isFinite, f.time > lastFrame,
+              f.g.isFinite, f.g >= 0, f.angular.isFinite, f.angular >= 0,
+              f.roll.isFinite, f.down.isFinite else { return nil }
         let gap = f.time.timeIntervalSince(lastFrame)
         lastFrame = f.time
         var completed: Stroke?
-        if let first, f.time.timeIntervalSince(first) >= 0.16 { completed = flush() }
-        // Require a quiet phase before counting another peak in a sustained rotation.
+        if let first, f.time.timeIntervalSince(first) >= 0.16 || gap > 0.060 {
+            completed = flush()
+        }
         if gap > 0.25 { armed = true; quietSince = nil }
         if f.angular < 4 || f.g < 0.85 {
             if quietSince == nil { quietSince = f.time }
             if let quietSince, f.time.timeIntervalSince(quietSince) >= 0.04 { armed = true }
         } else { quietSince = nil }
-        guard armed, f.time.timeIntervalSince(previous) >= 0.36, f.g >= 1.35, f.angular >= 5 else { return completed }
-        if first == nil { first = f.time }
-        samples += 1
-        if f.angular > (peak?.angular ?? 0) { peak = f }
+        guard armed, f.time.timeIntervalSince(previous) >= 0.36 else {
+            lead.removeAll(keepingCapacity:true)
+            return completed
+        }
+        if first == nil {
+            lead.removeAll { f.time.timeIntervalSince($0.time) > Self.neighborhood }
+            guard f.g >= 1.35, f.angular >= 5 else {
+                if f.angular >= 5 { lead.append(f) } else { lead.removeAll(keepingCapacity:true) }
+                return completed
+            }
+            first = f.time
+            frames = lead
+            lead.removeAll(keepingCapacity:true)
+        }
+        frames.append(f)
+        if f.g >= 1.35 && f.angular >= 5 {
+            lastQualified = f.time
+            if f.angular > (peak?.angular ?? 0) { peak = f }
+        }
         return completed
     }
     mutating func flush() -> Stroke? {
-        defer { peak = nil; first = nil; samples = 0 }
-        guard samples >= 2, let p = peak, p.angular >= 7 else { return nil }
+        defer {
+            peak = nil; first = nil; lastQualified = nil
+            frames.removeAll(keepingCapacity:true)
+            lead.removeAll(keepingCapacity:true)
+        }
+        // Keep the time support of the previous 50 Hz two-sample test, allowing timing jitter.
+        guard let first, let lastQualified, lastQualified.timeIntervalSince(first) >= 0.015,
+              let p = peak, p.angular >= 7 else { return nil }
         previous = p.time
         armed = false
         let clear = p.angular >= 12 && p.g >= 2.5 && p.down < -0.9
         let high = clear || p.down > -0.25
+        let speedPeak = Self.speedPeak(frames,anchor:p)
         return Stroke(time:p.time,forehand:p.roll >= 0,overhead:high,
                       smash:high && p.angular >= 16 && p.g >= 3 && p.down > 0.7,
-                      speed:p.angular * 0.60 * 3.6,clear:clear)
+                      speed:speedPeak * Self.radius * 3.6,clear:clear,
+                      angularPeak:speedPeak, gatedAngularPeak:p.angular)
+    }
+
+    private static func speedPeak(_ frames:[Frame],anchor:Frame) -> Double {
+        guard let center = frames.firstIndex(where: { $0.time == anchor.time }) else { return anchor.angular }
+        var best = anchor.angular
+        for step in [-1,1] {
+            var i = center + step
+            while frames.indices.contains(i) {
+                let f = frames[i]
+                guard abs(f.time.timeIntervalSince(anchor.time)) <= neighborhood + 0.000001,
+                      abs(f.time.timeIntervalSince(frames[i-step].time)) <= 0.030001,
+                      f.angular >= 5 else { break }
+                best = max(best,f.angular)
+                i += step
+            }
+        }
+        return best
     }
 }
 
@@ -192,6 +246,9 @@ struct CourtStats {
     var kcal: Double?
     var swings: Int?
     var fastest: Double?
+    var fastestSmash: Double?
+    private var smashSpeedSum = 0.0
+    var averageSmashSpeed: Double? { smash > 0 ? smashSpeedSum / Double(smash) : nil }
     var forehand = 0, high = 0, smash = 0, clear = 0, longest = 0
     var partialMotion = false
     private var pulseSum = 0.0, pulseCount = 0
@@ -221,7 +278,11 @@ struct CourtStats {
             speedSum += s.speed
             if s.forehand { forehand += 1 }
             if s.overhead { high += 1 }
-            if s.smash { smash += 1 }
+            if s.smash {
+                smash += 1
+                fastestSmash = max(fastestSmash ?? 0,s.speed)
+                smashSpeedSum += s.speed
+            }
             if s.clear == true { clear += 1 }
         }
         longest = max(longest,part.longest)

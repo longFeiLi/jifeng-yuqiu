@@ -115,3 +115,33 @@ assert(MonthTotal([crossing],date:march.addingTimeInterval(-1)).seconds == 120)
 assert(CourtStats().performance.allSatisfy { $0 == nil })
 assert(stats.performance.compactMap{$0}.count == 5 && stats.performance.compactMap{$0}.allSatisfy{ (0...100).contains($0) })
 print("PASS: month boundary, empty and populated radar")
+
+// A wrist speed peak can precede or follow the acceleration-qualified frames.
+func peakTest(_ offsets:[(Double,Double,Double)]) -> Stroke? {
+    var d = StrokeDetector()
+    for (offset,g,angular) in offsets {
+        let f = StrokeDetector.Frame(time:start.addingTimeInterval(offset),g:g,angular:angular,roll:1,down:1)
+        _ = d.ingest(f)
+    }
+    return d.flush()
+}
+let beforePeak = peakTest([(0,1,25),(0.01,4,20),(0.03,3,18)])!
+let afterPeak = peakTest([(0,3,18),(0.02,4,20),(0.03,1,30)])!
+assert(beforePeak.smash && beforePeak.angularPeak == 25 && beforePeak.gatedAngularPeak == 20)
+assert(afterPeak.smash && abs(afterPeak.speed - 64.8) < 0.001)
+assert(peakTest([(0,3,18),(0.02,4,20),(0.03,0,0),(0.04,1,36)])?.angularPeak == 20)
+assert(peakTest([(0,3,18),(0.02,4,20),(0.055,1,37)])?.angularPeak == 20)
+assert(peakTest([(0,3,18),(0.01,4,20)]) == nil)
+assert(peakTest([(0,0.5,28),(0.02,0.8,36)]) == nil)
+let fastNonSmash = peakTest([(0,2,31),(0.02,2,33)])!
+assert(!fastNonSmash.smash)
+var speeds = CourtStats()
+speeds.include(Slice(start:start,end:edge,beats:[],kcal:nil,shots:[fastNonSmash]),motion:true)
+assert(speeds.averageSmashSpeed == nil && speeds.fastestSmash == nil)
+speeds.include(Slice(start:edge,end:three,beats:[],kcal:nil,shots:[beforePeak,afterPeak]),motion:true)
+assert(speeds.fastest == fastNonSmash.speed && speeds.fastestSmash == afterPeak.speed)
+assert(speeds.averageSmashSpeed == (beforePeak.speed + afterPeak.speed)/2)
+let peakData = try JSONEncoder().encode(afterPeak)
+let reread = try JSONDecoder().decode(Stroke.self,from:peakData)
+assert(reread.angularPeak == 30 && reread.gatedAngularPeak == 20)
+print("PASS: offset rotation peaks, gaps, short impulses, smash subset and saved peak metadata")

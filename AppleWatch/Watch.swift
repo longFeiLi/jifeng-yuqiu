@@ -318,7 +318,7 @@ final class SwingSensor {
         let device = WKInterfaceDevice.current()
         let direction = (device.wristLocation == .left ? -1.0 : 1.0) * (device.crownOrientation == .left ? -1.0 : 1.0)
         let origin = Date().addingTimeInterval(-ProcessInfo.processInfo.systemUptime)
-        motion.deviceMotionUpdateInterval = 1.0 / 50
+        motion.deviceMotionUpdateInterval = StrokeDetector.sampleInterval
         motion.startDeviceMotionUpdates(to:queue) { [weak self] data, error in
             guard let self else { return }
             self.lock.lock()
