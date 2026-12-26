@@ -95,8 +95,9 @@ struct RallyStudio:View {
         Button { cut(group) } label: {
             Group {
                 if cutting == group.id { ProgressView() }
-                else { Image(systemName:"scissors").font(.body.bold()).foregroundStyle(gold) }
-            }.frame(width:40,height:42).background(gold.opacity(0.12),in:RoundedRectangle(cornerRadius:8))
+                else { Image(systemName:"scissors").font(.system(size:14,weight:.semibold)).foregroundStyle(gold) }
+            }.frame(width:29,height:29).background(gold.opacity(0.12),in:RoundedRectangle(cornerRadius:7))
+                .frame(width:40,height:40).contentShape(Rectangle())
         }.disabled(cutting != nil).accessibilityLabel("剪出第\(group.id)回合")
     }
     private func speed(_ hit:RallyHit)->String {
@@ -260,17 +261,7 @@ struct RallyStudio:View {
                     ZStack {
                         RealFootage(player:player)
                         if let film,!film.frames.isEmpty {
-                            if measuring == nil { trace(film,time:t) }
-                            if let hit,measuring == nil,!calibrating,showPaths,t-hit.time < 1.1 {
-                                VStack {
-                                    HStack {
-                                        Text((hit.kind == "待确认" ? "" : "疑似"+hit.kind+"  ·  ")+speed(hit)).font(.caption.bold().monospacedDigit()).foregroundStyle(gold)
-                                            .padding(7).background(.black.opacity(0.8),in:Capsule())
-                                        Spacer()
-                                    }
-                                    Spacer()
-                                }.padding(7).allowsHitTesting(false)
-                            }
+                            if measuring == nil { trace(film,time:t,count:group?.count(at:t) ?? 0) }
                         }
                     }.frame(width:w,height:w/aspect).clipped().contentShape(Rectangle())
                         .onTapGesture(coordinateSpace:.local) { p in
@@ -307,7 +298,7 @@ struct RallyStudio:View {
             player.play()
         } else { player.pause() }
     }
-    private func trace(_ film:MatchFilm,time t:Double)->some View {
+    private func trace(_ film:MatchFilm,time t:Double,count:Int)->some View {
         Canvas { ctx,size in
             func loc(_ p:CGPoint)->CGPoint { CGPoint(x:p.x*size.width,y:p.y*size.height) }
             func dot(_ p:CGPoint,_ color:Color,_ r:Double) {
@@ -331,11 +322,21 @@ struct RallyStudio:View {
                 previous = f.time
             }
             ctx.stroke(path,with:.color(gold.opacity(0.86)),lineWidth:1.6)
-            if let ball = film.frames[i].ball { dot(ball,gold,3) }
             for p in film.frames[i].players {
                 dot(p.foot,ice,2.5)
                 let q = loc(CGPoint(x:p.shoulder.x,y:p.shoulder.y-p.height*0.8))
                 ctx.draw(Text("P\(p.id)").font(.system(size:10,weight:.black)).foregroundColor(ice),at:q)
+            }
+            if let ball = film.frames[i].ball {
+                dot(ball,.black.opacity(0.65),4)
+                dot(ball,gold,3)
+                if count > 0 {
+                    let point = loc(ball)
+                    let center = CGPoint(x:min(size.width-22,max(22,point.x)),y:point.y < 26 ? point.y+16 : point.y-16)
+                    let box = CGRect(x:center.x-21,y:center.y-9,width:42,height:18)
+                    ctx.fill(Path(roundedRect:box,cornerRadius:9),with:.color(.black.opacity(0.84)))
+                    ctx.draw(Text("\(count) 拍").font(.system(size:11,weight:.bold)).foregroundColor(gold),at:center)
+                }
             }
         }.allowsHitTesting(false)
     }
@@ -382,7 +383,7 @@ struct RallyStudio:View {
                 Button("重试") { retry += 1 }
             } else if let film {
                 if groups.isEmpty && !rosterOpen {
-                    Text("未识别到可靠的回合。可检查球路或校准场地后重试。").foregroundStyle(dim)
+                    Text(map == nil ? "请先点「校准场地」圈定当前球场，再统计回合。" : "未识别到可靠的回合。可检查球路或校准场地后重试。").foregroundStyle(dim)
                 }
                 if measuring != nil {
                     Text("测拍头速度").font(.headline)
@@ -449,21 +450,19 @@ struct RallyStudio:View {
                         }.onChange(of:hit?.time) { if let hit { proxy.scrollTo(hit.time,anchor:.center) } }
                     }
                 } else {
-                    Text("剪刀另存 · 前后各留最多 1.5 秒").font(.caption2).foregroundStyle(dim)
+                    Text("本场估算拍数 · 剪刀另存").font(.caption2).foregroundStyle(dim)
                     ScrollView {
-                        LazyVStack(spacing:9) {
+                        LazyVStack(spacing:4) {
                             ForEach(groups) { item in
                                 HStack(spacing:5) {
                                     Button { replay(item.start) } label: {
-                                        VStack(alignment:.leading,spacing:4) {
-                                            HStack {
-                                                Image(systemName:"play.fill").foregroundStyle(gold)
-                                                Text("第 \(item.id) 回合").bold()
-                                                Spacer()
-                                                Text(item.mode).foregroundStyle(ice)
-                                            }
-                                            Text(tick(item.start)+" – "+tick(item.end)).monospacedDigit().foregroundStyle(dim)
-                                        }.lineLimit(1).minimumScaleFactor(0.68).padding(7).background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:7))
+                                        HStack(spacing:7) {
+                                            Image(systemName:"play.fill").font(.caption2).foregroundStyle(gold)
+                                            Text("第 \(item.id) 回合").bold()
+                                            Spacer(minLength:2)
+                                            Text("\(item.hits.count) 拍").bold().monospacedDigit().foregroundStyle(gold)
+                                        }.lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal,9).frame(height:38)
+                                            .background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:7))
                                     }.foregroundStyle(.white)
                                     scissors(item)
                                 }
@@ -471,7 +470,7 @@ struct RallyStudio:View {
                         }
                     }
                 }
-                Text(map == nil ? "未校准 · 球路为二维估算" : "投影速度仅供参考 · 不含纵深").font(.caption2).foregroundStyle(dim)
+                if !showList && group != nil { Text("投影速度仅供参考 · 不含纵深").font(.caption2).foregroundStyle(dim) }
             } else {
                 Spacer()
                 Text("\(Int(progress*100))%").font(.title.bold().monospacedDigit())

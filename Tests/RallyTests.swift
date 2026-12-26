@@ -41,6 +41,19 @@ import Foundation
         let rect = CourtMap([CGPoint.zero,CGPoint(x:1,y:0),CGPoint(x:1,y:1),CGPoint(x:0,y:1)])!
         assert(rect.projectedSpeed(from:.zero,to:CGPoint(x:0.1,y:0),dt:0.05,foot:a.foot,aspect:1.78) == 44)
         assert(rect.projectedSpeed(from:.zero,to:a.hip,dt:0,foot:a.foot,aspect:1.78) == nil)
+        let narrow = CourtMap([CGPoint(x:0.5,y:0),CGPoint(x:0.9,y:0),CGPoint(x:0.9,y:1),CGPoint(x:0.5,y:1)])!
+        let neighbour = try person(5,0.31)
+        let flight = (0..<8).map { i in
+            RallyFrame(time:Double(i)/30,ball:i<4 ? neighbour.shoulder : a.shoulder,players:[a,neighbour])
+        }
+        let raw = MatchFilm(frames:flight,court:narrow)
+        let restricted = raw.roster(narrow)
+        assert(restricted.frames.allSatisfy { $0.players.count == 1 && $0.players.first?.hip == a.hip })
+        assert(restricted.frames.prefix(4).allSatisfy { $0.ball == nil })
+        assert(restricted.frames.suffix(4).allSatisfy { $0.ball != nil })
+        assert(raw.roster(nil).frames.allSatisfy { $0.ball == nil && $0.players.isEmpty })
+        assert(games[0].count(at:0) == 0 && games[0].count(at:0.1) == 1 && games[0].count(at:2) == 2)
+        print("PASS neighbouring court separation, uncalibrated footage, running rally count")
         let one = Exchange(id:1,hits:[hits[0]],mode:"双打")
         let two = Exchange(id:2,hits:[hits[1]],mode:"双打")
         let bothGroups = [one,two]

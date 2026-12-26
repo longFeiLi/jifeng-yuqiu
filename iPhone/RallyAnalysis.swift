@@ -25,6 +25,11 @@ struct CourtMap:Codable,Equatable {
         guard abs(unit.z)>0.00001 else { return nil }
         return CGPoint(x:6.1*unit.x/unit.z,y:(half == true ? 6.7 : 13.4)*unit.y/unit.z)
     }
+    func containsFoot(_ p:CGPoint)->Bool {
+        guard let q = floor(p) else { return false }
+        return (-0.12...6.22).contains(q.x) && (-0.25...13.65).contains(q.y)
+    }
+
     // Find a pair of near-horizontal white baselines, then check both
     // sidelines and both inner singles lines for perspective consistency.
     static func detect(_ rgba:[UInt8])->CourtMap? {
@@ -91,6 +96,7 @@ struct Exchange:Identifiable {
     let id:Int
     let hits:[RallyHit]
     let mode:String
+    func count(at time:Double)->Int { hits.prefix { $0.time <= time }.count }
     var start:Double { hits[0].time }
     var end:Double { hits.last!.time }
 }
@@ -139,7 +145,7 @@ struct MatchFilm:Codable {
             for f in frames[max(0,pos-3)...min(frames.count-1,pos+3)] where abs(f.time-t)<0.11 {
                 for person in f.players {
                     let h = person.height
-                    if let q = map?.floor(person.foot), !(-1...7.1).contains(q.x) || !(-1.5...14.9).contains(q.y) { continue }
+                    if let map,!map.containsFoot(person.foot) { continue }
                     func dist(_ q:CGPoint)->Double { hypot((p.x-q.x)*1.78,p.y-q.y)/h }
                     let wrist = [person.hand,person.left].compactMap{$0}.map(dist).min() ?? 10
                     let bothVisible = person.hand != nil && person.left != nil
@@ -240,19 +246,15 @@ extension MatchFilm {
         }
         var slots = [Int:Slot]()
         var rows = [RallyFrame]()
-        var samples = [Double]()
-        for f in frames where (2...4).contains(f.players.count) {
-            let ys = f.players.map(\.foot.y).sorted()
-            let mid = ys.count/2
-            if ys[mid]-ys[mid-1] > 0.07 { samples.append((ys[mid]+ys[mid-1])/2) }
+        // Without a court there is no way to separate neighbouring matches.
+        guard let map else {
+            return MatchFilm(frames:frames.map { RallyFrame(time:$0.time,ball:nil,players:[]) },court:nil)
         }
-        let cutoff = samples.isEmpty ? 0.66 : samples.sorted()[samples.count/2]
         for frame in frames {
             var pairs = [(index:Int,id:Int,cost:Double)]()
             for (i,p) in frame.players.enumerated() {
-                let point = map?.floor(p.foot)
-                if let q = point, !(-0.85...6.95).contains(q.x) || !(-1.4...14.8).contains(q.y) { continue }
-                let y = point?.y ?? (p.foot.y-cutoff)*18+6.7
+                guard let point = map.floor(p.foot),map.containsFoot(p.foot) else { continue }
+                let y = point.y
                 let near = y >= 6.7
                 for id in 1...4 {
                     let wrongSide = near != (id <= 2)
@@ -286,6 +288,45 @@ extension MatchFilm {
                 people.append(p)
             }
             rows.append(RallyFrame(time:frame.time,ball:frame.ball,players:people))
+        }
+        // A heatmap peak may belong to a different match. Retain continuous
+        // flight segments only near a racket reach on the calibrated court.
+        var accepted = Set<Int>()
+        var run = [Int]()
+        var anchors = [Double]()
+        func commit() {
+            if run.count >= 3 && !anchors.isEmpty {
+                var k = 0
+                for i in run {
+                    while k < anchors.count && anchors[k] < rows[i].time-1.1 { k += 1 }
+                    if k < anchors.count && anchors[k] <= rows[i].time+1.1 { accepted.insert(i) }
+                }
+            }
+            run.removeAll(keepingCapacity:true)
+            anchors.removeAll(keepingCapacity:true)
+        }
+        for i in rows.indices {
+            guard let ball = rows[i].ball else { continue }
+            if let j = run.last,let old = rows[j].ball {
+                let dt = rows[i].time-rows[j].time
+                let distance = hypot((ball.x-old.x)*1.78,ball.y-old.y)
+                if dt > 0.12 || distance > min(0.43,dt*10+0.018) { commit() }
+            }
+            func reach(_ p:RacketPlayer)->Double {
+                func d(_ q:CGPoint)->Double { hypot((ball.x-q.x)*1.78,ball.y-q.y)/max(p.height,0.04) }
+                return min([p.hand,p.left].compactMap{$0}.map(d).min() ?? 10,d(p.shoulder)+0.48)
+            }
+            let inside = rows[i].players.map(reach).min() ?? 10
+            if frames[i].players.contains(where:{ !map.containsFoot($0.foot) && reach($0) < min(1.55,inside) }) {
+                commit()
+                continue
+            }
+            run.append(i)
+            if inside < 1.65 { anchors.append(rows[i].time) }
+        }
+        commit()
+        for i in rows.indices where !accepted.contains(i) {
+            rows[i] = RallyFrame(time:rows[i].time,ball:nil,players:rows[i].players)
         }
         return MatchFilm(frames:rows,court:map)
     }
