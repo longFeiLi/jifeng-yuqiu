@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 import UniformTypeIdentifiers
 
 private let ink = RallyPalette.navy
@@ -208,53 +207,25 @@ struct Details: View {
     let game: Game
     @State private var report: Report?
     @State private var error = ""
-    @State private var selected = 0
     var body: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:16) {
-                Text(game.start.formatted(date:.abbreviated,time:.shortened)+" – "+clock(game.end)).font(.headline)
+                Text(game.start.formatted(date:.abbreviated,time:.shortened)+" – "+(Calendar.current.isDate(game.start,inSameDayAs:game.end) ? clock(game.end) : game.end.formatted(date:.abbreviated,time:.shortened))).font(.headline)
                 if let report {
                     #if os(iOS)
                     CourtName(game:game)
                     Text(report.healthID == nil ? "本地记录 · 健康写入未确认" : "已写入 Apple 健康").font(.caption).foregroundStyle(primaryBlue)
                     #endif
-                    let hours = report.hours
-                    let part = selected == 0 ? report.total : hours[selected-1]
-                    ScrollView(.horizontal,showsIndicators:false) {
-                        HStack {
-                            ForEach(0...hours.count,id:\.self) { i in
-                                Button(i == 0 ? "全场" : "第 \(i) 小时"){ selected = i }
-                                    .buttonStyle(.plain).padding(.horizontal,14).padding(.vertical,9)
-                                    .foregroundStyle(selected == i ? Color.white : ink)
-                                    .background(selected == i ? primaryBlue : Color.white,in:Capsule())
-                            }
-                        }
-                    }
+                    let part = report.total
                     let stats = CourtStats.single(part,motion:report.strokes != nil)
+                    ChartPanel(report:report)
                     HStack {
-                        Text(elapsed(stats.duration)).font(.title2.bold().monospacedDigit())
+                        Text("全场统计").font(.headline)
                         Spacer()
-                        Text("平均拍速 " + number(stats.averageSpeed) + " km/h").font(.callout)
-                    }.foregroundStyle(primaryBlue).courtPanel()
+                        Text("平均拍速 " + number(stats.averageSpeed) + " km/h").font(.subheadline).foregroundStyle(primaryBlue)
+                    }
                     Dashboard(stats:stats,showGoal:false)
-                    ChartPanel(report:report,part:part).id(selected)
-                    Timeline(report:report,part:part).id(selected)
-                    VStack(alignment:.leading,spacing:12) {
-                        Text("逐小时对比").font(.headline)
-                        Grid(alignment:.leading,horizontalSpacing:12,verticalSpacing:12) {
-                            GridRow { Text("时段"); Text("均心率"); Text("挥拍"); Text("杀球"); Text("千卡") }.foregroundStyle(.secondary)
-                            ForEach(hours) { h in
-                                GridRow {
-                                    Text(clock(h.start)+"–"+clock(h.end))
-                                    Text(number(h.mean))
-                                    Text(report.strokes == nil ? "—" : String(h.shots.count))
-                                    Text(report.strokes == nil ? "—" : String(h.smashes))
-                                    Text(number(h.kcal))
-                                }
-                            }
-                        }.font(.callout.monospacedDigit()).minimumScaleFactor(0.7)
-                    }.courtPanel()
-                    Text("从开场起每 60 分钟分段，末段按实际时长。心率为样本算术平均值，单位为次/分。跨段活动能量按时间比例估算。— 表示无数据。").font(.footnote)
+                    Timeline(report:report,part:part)
                 } else if error.isEmpty { ProgressView() } else { Text(error) }
             }.padding(20)
         }.background(courtWash.ignoresSafeArea()).navigationTitle("单场分析").compactTitle()
@@ -276,44 +247,24 @@ private func precise(_ date: Date) -> String {
 struct Timeline: View {
     let report: Report
     let part: Slice
-    @State private var interval = 300
-    @State private var index = 0
     @State private var smashesOnly = false
     var body: some View {
-        let windows = report.windows(part,seconds:Double(interval))
-        VStack(alignment:.leading,spacing:12) {
-            Text("时段与逐拍明细").font(.headline)
-            Picker("间隔",selection:$interval) {
-                Text("1 分钟").tag(60)
-                Text("5 分钟").tag(300)
-                Text("15 分钟").tag(900)
-            }.pickerStyle(.segmented).onChange(of:interval) { index = 0 }
-            if !windows.isEmpty {
-                let row = windows[min(index,windows.count-1)]
+        if report.strokes != nil {
+            LazyVStack(alignment:.leading,spacing:12) {
                 HStack {
-                    Button { index = max(0,index-1) } label: { Image(systemName:"chevron.left") }.disabled(index <= 0)
+                    Text("全场逐拍明细").font(.headline)
                     Spacer()
-                    Picker("选择时间",selection:$index) {
-                        ForEach(windows.indices,id:\.self) { i in
-                            Text(precise(windows[i].start)+" – "+precise(windows[i].end)).tag(i)
-                        }
-                    }.labelsHidden().pickerStyle(.menu)
-                    Spacer()
-                    Button { index += 1 } label: { Image(systemName:"chevron.right") }.disabled(index >= windows.count-1)
+                    Toggle("只看杀球",isOn:$smashesOnly).fixedSize().font(.subheadline)
                 }
-                Text("均心率 \(number(row.mean)) 次/分   ·   活动 \(number(row.kcal)) 千卡").font(.callout.bold())
-                if report.strokes != nil {
-                    Text("挥拍 \(row.shots.count)   杀球 \(row.smashes)   正手 \(row.forehands)   反手 \(row.shots.count-row.forehands)").font(.callout)
-                    Toggle("只看杀球",isOn:$smashesOnly).toggleStyle(.switch)
-                    let shots = row.shots.filter { !smashesOnly || $0.smash }
-                    if shots.isEmpty { Text("本时段无匹配动作").foregroundStyle(.secondary) }
-                    ForEach(shots) { shot in
-                        ShotRow(report:report,shot:shot)
-                    }
-                    Text("心率取全场前后 10 秒内最近一次采样。千卡从开场累计至该时刻，按时间分摊，不能代表单拍消耗。").font(.caption).foregroundStyle(.secondary)
+                Text("挥拍 \(part.shots.count)   杀球 \(part.smashes)   正手 \(part.forehands)   反手 \(part.shots.count-part.forehands)").font(.callout)
+                Text("心率取前后 10 秒内最近的采样。千卡为开场至该拍的累计活动能量。").font(.caption).foregroundStyle(slate)
+                let shots = smashesOnly ? part.shots.filter(\.smash) : part.shots
+                if shots.isEmpty { Text(smashesOnly ? "全场未识别到杀球" : "全场未识别到挥拍").foregroundStyle(.secondary) }
+                ForEach(shots) { shot in
+                    ShotRow(report:report,shot:shot)
                 }
-            }
-        }.courtPanel()
+            }.courtPanel()
+        }
     }
 }
 
@@ -360,38 +311,22 @@ struct CourtName: View {
 
 import WebKit
 
-private struct ChartBucket: Encodable {
-    let label: String
-    let heart, swings, smash: Int?
-    let energy: Double?
-
-    init(_ s: Slice, motion: Bool) {
-        label = clock(s.start) + " – " + clock(s.end)
-        heart = s.mean.map { Int($0.rounded()) }
-        swings = motion ? s.shots.count : nil
-        smash = motion ? s.smashes : nil
-        energy = s.kcal.map { ($0 * 10).rounded() / 10 }
-    }
-}
-
 private struct ChartPanel: View {
     let report: Report
-    let part: Slice
-    @State private var interval = 5
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            Text("训练节奏").font(.headline)
-            Picker("图表间隔",selection:$interval) {
-                ForEach([1,5,15],id:\.self) { Text("\($0) 分钟").tag($0) }
-            }.pickerStyle(.segmented)
-            if let html = chartHTML {
-                OfflineChart(html:html).id(interval).frame(height:405)
-            } else {
-                Chart(part.beats) { b in
-                    PointMark(x:.value("时间",b.time),y:.value("次/分",b.bpm)).foregroundStyle(coral)
-                }.frame(height:160)
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("全场运动节奏").font(.headline)
+                Spacer()
+                Text(elapsed(report.end.timeIntervalSince(report.start))).font(.subheadline.bold().monospacedDigit()).foregroundStyle(primaryBlue)
             }
-            if part.beats.isEmpty { Text("未收到心率，请检查授权和佩戴情况。").font(.caption) }
+            if let html = chartHTML {
+                OfflineChart(html:html).frame(height:436)
+            } else {
+                Text("无法加载节奏图，请查看下方全场统计与逐拍明细。").font(.caption)
+            }
+            Text("竖线越密，挥拍越频繁。高度表示估算拍速，橙色只显示杀球。点按或横滑查看同一时刻的数据，点顶部数字返回全场。")
+                .font(.caption).foregroundStyle(slate)
         }.courtPanel()
     }
     private var chartHTML: String? {
@@ -399,10 +334,10 @@ private struct ChartPanel: View {
             guard let url = Bundle.main.url(forResource:name,withExtension:ext,subdirectory:"Charts") else { return nil }
             return try? String(contentsOf:url,encoding:.utf8)
         }
-        guard let template = asset("report","html"), let engine = asset("echarts.common.min","js") else { return nil }
-        let rows = report.windows(part,seconds:Double(interval*60)).map { ChartBucket($0,motion:report.strokes != nil) }
-        guard let data = try? JSONEncoder().encode(rows), let json = String(data:data,encoding:.utf8) else { return nil }
-        return template.replacingOccurrences(of:"/*DATA*/[]",with:json)
+        guard let template = asset("report","html"), let engine = asset("echarts.common.min","js"),
+              let data = try? JSONEncoder().encode(SessionRhythm(report)),
+              let json = String(data:data,encoding:.utf8) else { return nil }
+        return template.replacingOccurrences(of:"/*DATA*/{}",with:json)
             .replacingOccurrences(of:"/*ENGINE*/",with:engine)
     }
 }

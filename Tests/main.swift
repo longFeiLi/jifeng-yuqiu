@@ -145,3 +145,21 @@ let peakData = try JSONEncoder().encode(afterPeak)
 let reread = try JSONDecoder().decode(Stroke.self,from:peakData)
 assert(reread.angularPeak == 30 && reread.gatedAngularPeak == 20)
 print("PASS: offset rotation peaks, gaps, short impulses, smash subset and saved peak metadata")
+
+let rhythm = SessionRhythm(demo)
+assert(rhythm.duration == 10800 && rhythm.heart.count == full.beats.count)
+assert(rhythm.swings?.count == full.shots.count && rhythm.smashes?.count == full.smashes)
+assert(rhythm.smashes == full.shots.filter(\.smash).map { [$0.time.timeIntervalSince(start),$0.speed] })
+assert(abs((rhythm.energy.last?.last ?? -1) - (full.kcal ?? 0)) < 0.0001)
+let emptyRhythm = SessionRhythm(Report(start:start,end:t,beats:[],burns:[]))
+assert(emptyRhythm.energy.isEmpty && emptyRhythm.heart.isEmpty && emptyRhythm.swings == nil && emptyRhythm.smashes == nil)
+let overlap = Report(start:start,end:start.addingTimeInterval(100),beats:[],burns:[
+    Burn(start:start.addingTimeInterval(-10),end:start.addingTimeInterval(10),kcal:20),
+    Burn(start:start.addingTimeInterval(5),end:start.addingTimeInterval(10),kcal:10),
+    Burn(start:start.addingTimeInterval(50),end:start.addingTimeInterval(50),kcal:5),
+    Burn(start:start.addingTimeInterval(90),end:start.addingTimeInterval(110),kcal:20)
+],strokes:[])
+let aligned = SessionRhythm(overlap)
+assert(aligned.energy == [[0,0],[5,5],[10,20],[50,20],[50,25],[90,25],[100,35]])
+assert(aligned.swings?.isEmpty == true && aligned.smashes?.isEmpty == true)
+print("PASS: continuous full session timeline, event timestamps, energy overlap and gaps")

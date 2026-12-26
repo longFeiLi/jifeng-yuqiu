@@ -339,3 +339,56 @@ struct MonthTotal {
         }
     }
 }
+
+// All series share elapsed seconds from the actual start, including across midnight.
+struct SessionRhythm: Encodable {
+    let duration: Double
+    let heart: [[Double]]
+    let swings: [[Double]]?
+    let smashes: [[Double]]?
+    let energy: [[Double]]
+
+    init(_ report:Report) {
+        let start = report.start
+        let total = report.total
+        duration = report.end.timeIntervalSince(start)
+        heart = total.beats.map { [$0.time.timeIntervalSince(start),$0.bpm] }.sorted { $0[0] < $1[0] }
+        let ordered = total.shots.sorted { $0.time < $1.time }
+        swings = report.strokes == nil ? nil : ordered.map { [$0.time.timeIntervalSince(start),$0.speed] }
+        smashes = report.strokes == nil ? nil : ordered.filter(\.smash).map { [$0.time.timeIntervalSince(start),$0.speed] }
+        energy = Self.cumulative(report)
+    }
+
+    // Each burn contributes a constant rate only while its sample is active.
+    // Sweep boundary changes once, so overlapping samples and rest gaps are preserved.
+    private static func cumulative(_ report:Report) -> [[Double]] {
+        var changes = [Date:(rate:Double,jump:Double)]()
+        for burn in report.burns {
+            if burn.start >= burn.end {
+                if report.start <= burn.start && burn.start < report.end {
+                    changes[burn.start,default:(0,0)].jump += burn.kcal
+                }
+                continue
+            }
+            let a = max(report.start,burn.start), b = min(report.end,burn.end)
+            guard a < b else { continue }
+            let rate = burn.kcal / burn.end.timeIntervalSince(burn.start)
+            changes[a,default:(0,0)].rate += rate
+            changes[b,default:(0,0)].rate -= rate
+        }
+        guard !changes.isEmpty else { return [] }
+        changes[report.end,default:(0,0)].rate += 0
+        var previous = report.start, rate = 0.0, sum = 0.0
+        var points = [[0.0,0.0]]
+        for time in changes.keys.sorted() {
+            let delta = changes[time]!
+            sum += rate * time.timeIntervalSince(previous)
+            let t = time.timeIntervalSince(report.start)
+            if time > previous { points.append([t,sum]) }
+            if delta.jump != 0 { sum += delta.jump; points.append([t,sum]) }
+            rate += delta.rate
+            previous = time
+        }
+        return points
+    }
+}
