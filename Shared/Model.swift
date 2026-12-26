@@ -317,17 +317,6 @@ extension Report {
     }
 }
 
-extension CourtStats {
-    var performance: [Double?] {
-        let minutes = duration / 60
-        guard minutes > 0 else { return Array(repeating:nil,count:5) }
-        let n = Double(swings ?? 0)
-        let attack: Double? = n > 0 ? Double(smash) / n * 500 : nil
-        return [fastest, swings.map { Double($0) / minutes * 10 }, minutes / 1.2,
-                swings.map { _ in Double(longest) * 5 }, attack].map { $0.map { min(100,max(0,$0)) } }
-    }
-}
-
 struct MonthTotal {
     var count = 0
     var seconds = 0.0
@@ -392,3 +381,52 @@ struct SessionRhythm: Encodable {
         return points
     }
 }
+
+#if !os(watchOS)
+// A positive delay moves a watch event later in the video, never in the source recording.
+struct ClipTimeline {
+    let origin:Date
+    let length:Double
+    let shots:[Stroke]
+    let beats:[Beat]
+    let hasMotion:Bool
+    let matched:Bool
+    let delay:Double
+
+    init(start:Date,length:Double,delay:Double,reports:[Report]) {
+        let a = start.addingTimeInterval(-delay)
+        let b = a.addingTimeInterval(length)
+        self.origin = a
+        self.length = length
+        self.delay = delay
+        let overlapping = reports.filter { $0.start < b && $0.end > a }
+        matched = !overlapping.isEmpty
+        hasMotion = overlapping.contains { $0.strokes != nil }
+        let slices = overlapping.map { $0.slice(max(a,$0.start),min(b,$0.end)) }
+        shots = slices.flatMap(\.shots).sorted { $0.time < $1.time }
+        beats = slices.flatMap(\.beats).sorted { $0.time < $1.time }
+    }
+    func seconds(_ time:Date) -> Double { time.timeIntervalSince(origin) }
+    func nearby(_ seconds:Double) -> Double? {
+        let time = origin.addingTimeInterval(seconds)
+        let nearest = beats.min { abs($0.time.timeIntervalSince(time)) < abs($1.time.timeIntervalSince(time)) }
+        guard let nearest,abs(nearest.time.timeIntervalSince(time)) <= 10 else { return nil }
+        return nearest.bpm
+    }
+    func csv(marks:[Double]) -> Data {
+        let locale = Locale(identifier:"en_US_POSIX")
+        func decimal(_ n:Double) -> String { String(format:"%.3f",locale:locale,n) }
+        var rows = [(Double,String)]()
+        for beat in beats { rows.append((seconds(beat.time),"心率,\(decimal(beat.bpm)),,")) }
+        for shot in shots {
+            rows.append((seconds(shot.time),"手表挥拍,,\(shot.name),\(decimal(shot.speed))"))
+        }
+        for mark in marks { rows.append((mark,"手动击球,,,")) }
+        var text = "\u{FEFF}视频秒,手表延后秒,来源,心率BPM,估算动作,估算拍速km/h\r\n"
+        for (time,info) in rows.sorted(by:{ $0.0 < $1.0 }) {
+            text += "\(decimal(time)),\(decimal(delay)),\(info)\r\n"
+        }
+        return Data(text.utf8)
+    }
+}
+#endif

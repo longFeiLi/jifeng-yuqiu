@@ -112,9 +112,7 @@ let crossing = Game(id:UUID(),start:march.addingTimeInterval(-120),end:march.add
 let marchTotal = MonthTotal([crossing],date:march)
 assert(marchTotal.count == 1 && marchTotal.seconds == 180)
 assert(MonthTotal([crossing],date:march.addingTimeInterval(-1)).seconds == 120)
-assert(CourtStats().performance.allSatisfy { $0 == nil })
-assert(stats.performance.compactMap{$0}.count == 5 && stats.performance.compactMap{$0}.allSatisfy{ (0...100).contains($0) })
-print("PASS: month boundary, empty and populated radar")
+print("PASS: month boundary")
 
 // A wrist speed peak can precede or follow the acceleration-qualified frames.
 func peakTest(_ offsets:[(Double,Double,Double)]) -> Stroke? {
@@ -163,3 +161,22 @@ let aligned = SessionRhythm(overlap)
 assert(aligned.energy == [[0,0],[5,5],[10,20],[50,20],[50,25],[90,25],[100,35]])
 assert(aligned.swings?.isEmpty == true && aligned.smashes?.isEmpty == true)
 print("PASS: continuous full session timeline, event timestamps, energy overlap and gaps")
+
+do {
+    let shot = Stroke(time:start.addingTimeInterval(2),forehand:true,overhead:true,smash:true,speed:178)
+    let beat = Beat(time:start.addingTimeInterval(3),bpm:135)
+    let source = Report(start:start,end:start.addingTimeInterval(25),beats:[beat],burns:[],strokes:[shot])
+    let track = ClipTimeline(start:start,length:20,delay:0.5,reports:[source])
+    assert(track.matched && track.hasMotion && track.shots.count == 1)
+    assert(track.seconds(shot.time) == 2.5 && track.nearby(3.5) == 135 && track.nearby(16) == nil)
+    let csv = String(decoding:track.csv(marks:[2.55]),as:UTF8.self)
+    assert(csv.contains("2.500,0.500,手表挥拍,,正手杀球,178.000"))
+    assert(csv.contains("2.550,0.500,手动击球,,,"))
+    assert(csv.contains("3.500,0.500,心率,135.000"))
+    let before = ClipTimeline(start:start,length:2,delay:0,reports:[source])
+    let after = ClipTimeline(start:start.addingTimeInterval(2),length:3,delay:0,reports:[source])
+    assert(before.shots.isEmpty && after.shots.count == 1 && after.seconds(shot.time) == 0)
+    let none = ClipTimeline(start:start,length:3,delay:-1,reports:[])
+    assert(!none.matched && !none.hasMotion && none.nearby(0) == nil)
+    print("PASS clip alignment, separate marks, CSV, adjacent clips and missing samples")
+}

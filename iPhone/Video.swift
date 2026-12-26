@@ -2,6 +2,7 @@
 import SwiftUI
 import AVFoundation
 import AVKit
+import UniformTypeIdentifiers
 import WatchConnectivity
 
 struct MatchRef: Equatable {
@@ -58,7 +59,11 @@ struct Clip: Identifiable {
         } catch { self.error = error.localizedDescription }
     }
     func delete(_ clip:Clip) {
-        do { try FileManager.default.removeItem(at:clip.url); reload() }
+        do {
+            try FileManager.default.removeItem(at:clip.url)
+            UserDefaults.standard.removeObject(forKey:"review."+clip.id)
+            reload()
+        }
         catch { self.error = error.localizedDescription }
     }
 }
@@ -382,12 +387,12 @@ struct GameClips:View {
 private struct ClipRow:View {
     let clip:Clip
     @State private var remove = false
-    @State private var player:AVPlayer?
+    @State private var review = false
     @State private var thumbnail:UIImage?
     @State private var duration = ""
     var body:some View {
         HStack(spacing:12) {
-            Button { player = AVPlayer(url:clip.url) } label: {
+            Button { review = true } label: {
                 HStack {
                     ZStack {
                         Color.black
@@ -418,8 +423,243 @@ private struct ClipRow:View {
         .confirmationDialog("删除后无法恢复",isPresented:$remove,titleVisibility:.visible) {
             Button("删除视频",role:.destructive) { VideoLibrary.shared.delete(clip) }
         }
-        .sheet(isPresented:Binding(get:{ player != nil },set:{ if !$0 { player?.pause(); player = nil } })) {
-            VideoPlayer(player:player).onAppear { player?.play() }
+        .sheet(isPresented:$review) { ClipReview(clip:clip) }
+    }
+}
+
+struct VideoExports:View {
+    @ObservedObject private var library = VideoLibrary.shared
+    var body:some View {
+        ScrollView {
+            LazyVStack(alignment:.leading,spacing:14) {
+                Text("点视频查看同步数据并导出 CSV。点右侧菜单分享原视频。明细包含心率，请谨慎分享。")
+                    .font(.subheadline).foregroundStyle(slate)
+                if library.clips.isEmpty {
+                    ContentUnavailableView("暂无本机视频",systemImage:"film")
+                }
+                ForEach(library.clips) { ClipRow(clip:$0) }
+            }.padding()
+        }.background(courtWash.ignoresSafeArea()).navigationTitle("视频与逐拍数据").compactTitle()
+            .onAppear { library.reload() }
+    }
+}
+
+private struct CSVFile:FileDocument {
+    static var readableContentTypes:[UTType] { [.commaSeparatedText] }
+    let data:Data
+    init(_ data:Data = Data()) { self.data = data }
+    init(configuration:ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.data = data
+    }
+    func fileWrapper(configuration:WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents:data) }
+}
+
+struct TrainingTableExport<Label:View>:View {
+    @ViewBuilder let label:()->Label
+    @State private var csv = CSVFile()
+    @State private var saving = false
+    @State private var loading = false
+    @State private var issue = ""
+    var body:some View {
+        Button {
+            loading = true
+            issue = ""
+            Task {
+                defer { loading = false }
+                do {
+                    let summary = try await LocalSummary.load(Date())
+                    guard !summary.games.isEmpty else { issue = "暂无训练记录"; return }
+                    var table = "\u{FEFF}训练ID,开始时间,结束时间,时长秒,千卡,平均心率BPM,估算挥拍,估算杀球,最高估算拍速km/h\r\n"
+                    let date = ISO8601DateFormatter()
+                    date.timeZone = .current
+                    for game in summary.games {
+                        guard let stats = summary.sessions[game.id] else { continue }
+                        let row = [game.id.uuidString,date.string(from:game.start),date.string(from:game.end),
+                                   String(Int(game.duration)),number(game.energy),number(stats.mean),
+                                   stats.swings.map(String.init) ?? "",stats.swings == nil ? "" : String(stats.smash),number(stats.fastest)]
+                        table += row.joined(separator:",")+"\r\n"
+                    }
+                    csv = CSVFile(Data(table.utf8))
+                    saving = true
+                } catch { issue = error.localizedDescription }
+            }
+        } label: { label() }.disabled(loading)
+            .fileExporter(isPresented:$saving,document:csv,contentType:.commaSeparatedText,defaultFilename:"疾风羽球训练汇总") {
+                if case .failure(let error) = $0 { issue = error.localizedDescription }
+            }
+        if loading { ProgressView() }
+        if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+    }
+}
+
+private struct ReviewNotes:Codable {
+    var delay = 0.0
+    var marks:[Double] = []
+}
+
+private struct ClipReview:View {
+    let clip:Clip
+    @Environment(\.dismiss) private var dismiss
+    @State private var player:AVPlayer
+    @State private var notes:ReviewNotes
+    @State private var reports:[Report] = []
+    @State private var track:ClipTimeline?
+    @State private var length = 0.0
+    @State private var issue = ""
+    @State private var csv = CSVFile()
+    @State private var saving = false
+    @State private var smashOnly = false
+
+    init(clip:Clip) {
+        self.clip = clip
+        _player = State(initialValue:AVPlayer(url:clip.url))
+        let data = UserDefaults.standard.data(forKey:"review."+clip.id) ?? Data()
+        _notes = State(initialValue:(try? JSONDecoder().decode(ReviewNotes.self,from:data)) ?? ReviewNotes())
+    }
+    private func update() {
+        track = ClipTimeline(start:clip.start,length:length,delay:notes.delay,reports:reports)
+        if let data = try? JSONEncoder().encode(notes) { UserDefaults.standard.set(data,forKey:"review."+clip.id) }
+    }
+    private func load() async {
+        do {
+            let duration = try await AVURLAsset(url:clip.url).load(.duration)
+            guard duration.seconds.isFinite,duration.seconds > 0 else { throw CocoaError(.fileReadCorruptFile) }
+            length = duration.seconds
+            let a = clip.start.addingTimeInterval(-30), b = clip.start.addingTimeInterval(length+30)
+            reports = try await Task.detached {
+                try Archive.files().compactMap { file -> Report? in
+                    let report = try Archive.read(file).report
+                    return report.start < b && report.end > a ? report : nil
+                }
+            }.value
+            update()
+        } catch { issue = "无法读取视频或训练数据："+error.localizedDescription }
+    }
+    private var position:Double {
+        let t = player.currentTime().seconds
+        return t.isFinite ? max(0,min(length,t)) : 0
+    }
+    private func seek(_ t:Double) {
+        player.pause()
+        player.seek(to:CMTime(seconds:t,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero)
+    }
+    private func mark() {
+        player.pause()
+        let t = position
+        guard !notes.marks.contains(where:{ abs($0-t)<0.1 }) else { return }
+        notes.marks.append(t)
+        notes.marks.sort()
+        update()
+    }
+    private func timestamp(_ seconds:Double)->String {
+        elapsed(seconds)+String(format:".%01d",Int(seconds*10)%10)
+    }
+    var body:some View {
+        NavigationStack {
+            VStack(spacing:0) {
+                VideoPlayer(player:player).frame(maxHeight:260).background(.black)
+                if let track {
+                    TimelineView(.periodic(from:.now,by:0.2)) { _ in
+                        let t = position
+                        let hits = track.shots.prefix { track.seconds($0.time) <= t }
+                        HStack {
+                            Text(timestamp(t))
+                            Spacer()
+                            Text("心率 "+number(track.nearby(t)))
+                            Spacer()
+                            Text("挥拍 "+(track.hasMotion ? "\(hits.count)" : "—"))
+                            Spacer()
+                            Text("杀球 "+(track.hasMotion ? "\(hits.filter(\.smash).count)" : "—"))
+                        }.font(.caption.bold().monospacedDigit()).padding(12).background(.white)
+                    }
+                }
+                ScrollView {
+                    LazyVStack(alignment:.leading,spacing:14) {
+                        if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+                        if let track {
+                            reviewControls(track)
+                            events(track)
+                        } else if issue.isEmpty { ProgressView() }
+                    }.padding()
+                }
+            }.background(courtWash).navigationTitle("视频复盘").compactTitle()
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("导出 CSV") {
+                        if let track {
+                            player.pause()
+                            csv = CSVFile(track.csv(marks:notes.marks))
+                            saving = true
+                        }
+                    }.disabled(track == nil)
+                }
+            }
+            .fileExporter(isPresented:$saving,document:csv,contentType:.commaSeparatedText,
+                          defaultFilename:clip.url.deletingPathExtension().lastPathComponent) {
+                if case .failure(let error) = $0 { issue = error.localizedDescription }
+            }
+        }.task { await load() }.onDisappear { player.pause() }
+    }
+    private func reviewControls(_ track:ClipTimeline)->some View {
+        VStack(alignment:.leading,spacing:12) {
+            if !track.matched {
+                Text("未匹配到同时段训练。可先同步手表再打开，或手动标记击球。").foregroundStyle(slate)
+            } else {
+                Text("心率取附近 10 秒内最近的采样。挥拍和杀球按播放进度累计，空挥也可能计入。").foregroundStyle(slate)
+            }
+            if !reports.isEmpty {
+                Stepper(value:Binding(get:{ notes.delay },set:{ notes.delay = ($0*10).rounded()/10; update() }),in:-30...30,step:0.1) {
+                    Text("手表数据 "+String(format:"%+.1f 秒",notes.delay)).monospacedDigit()
+                }
+                HStack {
+                    Text("正值让手表数据在视频中晚出现。").font(.caption)
+                    Spacer()
+                    Button("复位") { notes.delay = 0; update() }
+                }
+            }
+            Divider()
+            HStack {
+                Text("手动击球 \(notes.marks.count) 次").bold()
+                Spacer()
+                Button("标记这一拍",systemImage:"plus.circle") { mark() }
+            }
+            if !notes.marks.isEmpty {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack {
+                        ForEach(notes.marks,id:\.self) { t in
+                            HStack {
+                                Button(timestamp(t)) { seek(t) }
+                                Button { notes.marks.removeAll { $0 == t }; update() } label: {
+                                    Image(systemName:"xmark.circle").accessibilityLabel("移除标记")
+                                }
+                            }.padding(8).background(courtWash,in:Capsule())
+                        }
+                    }
+                }
+            }
+        }.font(.subheadline).courtPanel()
+    }
+    @ViewBuilder private func events(_ track:ClipTimeline)->some View {
+        if track.hasMotion {
+            let smashes = track.shots.filter(\.smash)
+            Picker("手表识别",selection:$smashOnly) {
+                Text("挥拍 \(track.shots.count)").tag(false)
+                Text("杀球 \(smashes.count)").tag(true)
+            }.pickerStyle(.segmented)
+            ForEach(smashOnly ? smashes : track.shots) { shot in
+                let t = track.seconds(shot.time)
+                Button { seek(t) } label: {
+                    HStack {
+                        Image(systemName:"play.circle")
+                        Text(timestamp(t)).monospacedDigit()
+                        Text(shot.name)
+                        Spacer()
+                        Text(number(shot.speed)+" km/h")
+                    }.font(.subheadline).foregroundStyle(shot.smash ? scoreRed : primaryBlue)
+                }.courtPanel()
+            }
         }
     }
 }

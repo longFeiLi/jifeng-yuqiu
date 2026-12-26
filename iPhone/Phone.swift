@@ -36,8 +36,7 @@ struct PhoneTabs: View {
     #endif
     var body: some View {
         TabView(selection:$selection) {
-            History(openRecords:{ selection = 1 }).tag(0).tabItem { Label("今日",systemImage:"chart.bar.fill") }
-            History(history:true).tag(1).tabItem { Label("记录",systemImage:"list.bullet.rectangle") }
+            History().tag(0).tabItem { Label("训练",systemImage:"calendar") }
             RotationHome().tag(2).tabItem { Label("轮转",systemImage:"arrow.triangle.2.circlepath") }
             #if os(iOS)
             VideoHome().tag(3).tabItem { Label("视频",systemImage:"video.fill") }
@@ -48,14 +47,79 @@ struct PhoneTabs: View {
 }
 
 struct History: View {
-    let openRecords: () -> Void
-    init(history: Bool = false,openRecords:@escaping () -> Void = {}) {
-        _history = State(initialValue:history)
-        self.openRecords = openRecords
+    @State private var month = Calendar.current.dateInterval(of:.month,for:Date())!.start
+    @State private var day:Date?
+    @State private var currentMonth = Calendar.current.dateInterval(of:.month,for:Date())!.start
+    private var calendar:Calendar { .current }
+    private var monthGames:[Game] {
+        guard let range = calendar.dateInterval(of:.month,for:month) else { return [] }
+        return games.filter { $0.start < range.end && $0.end > range.start }
     }
-    @State private var today = CourtStats()
+    private var filtered:[Game] {
+        if !query.isEmpty {
+            return games.filter { (courts[$0.id] ?? "").localizedStandardContains(query) || $0.start.formatted(date:.numeric,time:.omitted).contains(query) }
+        }
+        guard let day, let range = calendar.dateInterval(of:.day,for:day) else { return monthGames }
+        return monthGames.filter { $0.start < range.end && $0.end > range.start }
+    }
+    private func move(_ step:Int) {
+        if let next = calendar.date(byAdding:.month,value:step,to:month) {
+            month = next
+            day = nil
+            query = ""
+        }
+    }
+    private var calendarCard:some View {
+        let total = MonthTotal(games,date:month)
+        let days = calendar.range(of:.day,in:.month,for:month)?.count ?? 0
+        let gap = (calendar.component(.weekday,from:month)+5)%7
+        let inMonth = monthGames
+        let dates = (0..<days).compactMap { calendar.date(byAdding:.day,value:$0,to:month) }
+        let active = Set(dates.filter { date in
+            let end = calendar.date(byAdding:.day,value:1,to:date) ?? date
+            return inMonth.contains { $0.start < end && $0.end > date }
+        })
+        return VStack(spacing:10) {
+            HStack {
+                Button { move(-1) } label: { Image(systemName:"chevron.left").frame(width:36,height:38) }.accessibilityLabel("上个月")
+                Spacer()
+                Text(month.formatted(.dateTime.year().month(.wide))).font(.headline)
+                Spacer()
+                Button { move(1) } label: { Image(systemName:"chevron.right").frame(width:36,height:38) }
+                    .accessibilityLabel("下个月").disabled(calendar.isDate(month,equalTo:Date(),toGranularity:.month))
+            }
+            HStack {
+                monthValue("训练天数","\(active.count) 天")
+                monthValue("训练场次","\(total.count) 场")
+                monthValue("累计时长",elapsed(total.seconds))
+            }.padding(.vertical,14).foregroundStyle(.white).background(drawAction,in:RoundedRectangle(cornerRadius:15))
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:2),count:7),spacing:3) {
+                ForEach(Array("一二三四五六日"),id:\.self) { d in Text(String(d)).font(.caption).foregroundStyle(slate) }
+                ForEach(0..<gap,id:\.self) { _ in Color.clear.frame(height:34) }
+                ForEach(dates,id:\.self) { date in
+                    let trained = active.contains(date)
+                    let selected = day == date
+                    Button {
+                        query = ""
+                        day = selected ? nil : date
+                    } label: {
+                        Text("\(calendar.component(.day,from:date))").font(.subheadline.weight(trained ? .bold : .regular))
+                            .foregroundStyle(selected ? .white : trained ? primaryBlue : slate)
+                            .frame(width:34,height:34)
+                            .background(selected ? primaryBlue : trained ? primaryBlue.opacity(0.12) : .clear,in:Circle())
+                            .overlay { if calendar.isDateInToday(date) { Circle().stroke(primaryBlue,lineWidth:1) } }
+                    }.disabled(!trained).accessibilityLabel("\(date.formatted(date:.abbreviated,time:.omitted)) \(trained ? "有训练" : "无训练")")
+                }
+            }
+        }.courtPanel()
+    }
+    private func monthValue(_ label:String,_ value:String)->some View {
+        VStack(spacing:4) {
+            Text(value).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+            Text(label).font(.caption).opacity(0.85)
+        }.frame(maxWidth:.infinity)
+    }
     @State private var sessions = [UUID:CourtStats]()
-    @State private var history = false
     @State private var query = ""
     @State private var courts = [UUID:String]()
     @State private var games = [Game]()
@@ -78,11 +142,14 @@ struct History: View {
         let game = Game(id:UUID(),start:now.addingTimeInterval(-length),end:now,duration:length,energy:length/11.25)
         sessions[game.id] = CourtStats.single(Demo.report(game.start,game.end,[game]).total,motion:true)
         games.insert(game,at:0)
-        today.include(Demo.report(game.start,game.end,[game]),on:now)
-        history = false
+        day = nil
     }
     #else
     func refresh() async {
+        if let now = calendar.dateInterval(of:.month,for:Date())?.start, now != currentMonth {
+            if month == currentMonth && day == nil { month = now }
+            currentMonth = now
+        }
         let token = UUID()
         refreshID = token
         loading = true
@@ -91,7 +158,6 @@ struct History: View {
             let summary = try await LocalSummary.load(Date())
             guard token == refreshID else { return }
             games = summary.games
-            today = summary.today
             sessions = summary.sessions
             courts = Dictionary(uniqueKeysWithValues:games.map { ($0.id,Archive.court($0.id)) })
             error = ""
@@ -103,7 +169,14 @@ struct History: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:16) {
                     HStack {
-                        ClubHeader(title:history ? "运动记录" : "今日训练")
+                        ClubHeader(title:"训练汇总")
+                        if !calendar.isDate(month,equalTo:Date(),toGranularity:.month) {
+                            Button("本月") {
+                                month = calendar.dateInterval(of:.month,for:Date())!.start
+                                day = nil
+                                query = ""
+                            }
+                        }
                         Spacer()
                         #if os(iOS)
                         if loading { ProgressView() }
@@ -123,46 +196,26 @@ struct History: View {
                     }.courtPanel()
                     #endif
                     if !error.isEmpty { Text(error).foregroundStyle(coral) }
-                    NavigationLink {
-                        TrainingSummary(games:games)
-                    } label: {
-                        HStack {
-                            Image(systemName:"chart.bar.xaxis").font(.title2).frame(width:44,height:44).background(.white.opacity(0.18),in:RoundedRectangle(cornerRadius:13))
-                            VStack(alignment:.leading,spacing:5) {
-                                Text("训练汇总").font(.headline)
-                                let month = MonthTotal(games,date:Date())
-                                Text("本月 \(month.count) 次  ·  \(elapsed(month.seconds))").font(.subheadline.monospacedDigit())
-                            }
-                            Spacer()
-                            Image(systemName:"chevron.right")
-                        }.padding(18).foregroundStyle(.white)
-                         .background(drawAction,in:RoundedRectangle(cornerRadius:20))
-                    }.buttonStyle(.plain)
-                    if !history {
-                        HStack {
-                            Text(Date.now.formatted(.dateTime.month().day().weekday())).font(.headline)
-                            Spacer()
-                            Text("已记录 \(today.games) 场").foregroundStyle(primaryBlue)
-                        }
-                        Dashboard(stats:today)
-                        if !games.isEmpty {
-                            Button("查看运动记录",action:openRecords).buttonStyle(.borderedProminent).foregroundStyle(.white)
+                    calendarCard
+                    let results = filtered
+                    HStack {
+                        Text(!query.isEmpty ? "全部搜索结果" : day?.formatted(.dateTime.month().day()) ?? "当月记录").font(.headline)
+                        Text("\(results.count) 场").font(.subheadline).foregroundStyle(slate)
+                        Spacer()
+                        if let day,query.isEmpty {
+                            NavigationLink("当天统计") { TrainingSummary(games:games,date:day) }
+                            Button("整月") { self.day = nil }
                         }
                     }
-                    if games.isEmpty && !loading {
-                        VStack(alignment:.leading,spacing:10) {
-                            Label("暂无训练记录",systemImage:"applewatch").font(.headline).foregroundStyle(primaryBlue)
-                            Text("在手表上开始训练，结束并保存后，记录会同步到这里。")
-                            #if os(iOS)
-                            Text("若未同步，可点手表上的同步按钮重传。").font(.footnote)
-                            #endif
-                        }.courtPanel()
+                    if !games.isEmpty {
+                        TextField("跨月搜索场地或日期",text:$query).textFieldStyle(.roundedBorder)
                     }
-                    if history {
-                        #if os(iOS)
-                        if !games.isEmpty { TextField("搜索场地或日期",text:$query).textFieldStyle(.roundedBorder) }
-                        #endif
-                        ForEach(games.filter { query.isEmpty || (courts[$0.id] ?? "").localizedStandardContains(query) || $0.start.formatted(date:.numeric,time:.omitted).contains(query) }) { game in
+                    if results.isEmpty && !loading {
+                        Text(!query.isEmpty ? "没有匹配的训练记录" : "本月暂无训练。手表结束并保存后，记录会同步到这里。")
+                            .font(.subheadline).foregroundStyle(slate).courtPanel()
+                    }
+                    LazyVStack(spacing:12) {
+                        ForEach(results) { game in
                             NavigationLink {
                                 Details(game:game)
                             } label: {
@@ -402,14 +455,14 @@ private struct OfflineChart: ChartHost {
 
 private struct TrainingSummary: View {
     let games: [Game]
-    @State private var date = Date()
+    @State var date:Date
     @State private var stats = CourtStats()
     @State private var error = false
     @State private var loading = true
     private var month: MonthTotal { MonthTotal(games,date:date) }
     private let accent = primaryBlue
     private var summary: String {
-        "疾风羽球 · \(date.formatted(date:.abbreviated,time:.omitted))\n训练 \(stats.games) 次 · \(elapsed(stats.duration))\n本月 \(month.count) 次 · \(elapsed(month.seconds))\n平均心率 \(number(stats.mean)) BPM · \(number(stats.kcal)) 千卡\n估算挥拍 \(count(stats.swings ?? 0)) 次 · 高远球 \(count(stats.clear)) 次 · 杀球 \(count(stats.smash)) 次 · 最大连拍 \(count(stats.longest)) 次 · 最高估算拍速 \(number(stats.fastest)) km/h · 杀球最高拍速 \(number(stats.fastestSmash)) km/h · 杀球平均拍速 \(number(stats.averageSmashSpeed)) km/h"
+        "疾风羽球 · \(date.formatted(date:.abbreviated,time:.omitted))\n训练 \(stats.games) 次 · \(elapsed(stats.duration))\n当月 \(month.count) 次 · \(elapsed(month.seconds))\n平均心率 \(number(stats.mean)) BPM · \(number(stats.kcal)) 千卡\n估算挥拍 \(count(stats.swings ?? 0)) 次 · 高远球 \(count(stats.clear)) 次 · 杀球 \(count(stats.smash)) 次 · 最大连拍 \(count(stats.longest)) 次 · 最高估算拍速 \(number(stats.fastest)) km/h · 杀球最高拍速 \(number(stats.fastestSmash)) km/h · 杀球平均拍速 \(number(stats.averageSmashSpeed)) km/h"
     }
     private func count(_ n: Int) -> String { stats.swings == nil ? "—" : String(n) }
     var body: some View {
@@ -439,11 +492,6 @@ private struct TrainingSummary: View {
                         metric("杀球均速",number(stats.averageSmashSpeed),"km/h")
                     }.courtPanel()
                     Text("拍速由持拍手腕角速度和假设的 0.60 米有效半径估算。杀球峰值和均速只统计识别为杀球的挥拍，不是羽毛球飞行速度。").font(.footnote).foregroundStyle(slate)
-                    Text("表现指数").font(.title3.bold())
-                    Radar(scores:stats.performance).frame(height:266).courtPanel()
-                    DisclosureGroup("指数怎么算？") {
-                        Text("五项均为自定义参考分，按完成比例计算，最高 100 分。爆发对应最大估算拍速 100 km/h，活跃对应每分钟 10 次挥拍，耐力对应训练 120 分钟，对抗对应最大连拍 20 次，进攻对应杀球占比 20%。缺少指标时不绘制多边形。").font(.footnote)
-                    }.tint(accent)
                     Text("击球分布").font(.title3.bold())
                     distribution("正手","反手",stats.forehand)
                     distribution("上手球","下手球",stats.high)
@@ -451,7 +499,7 @@ private struct TrainingSummary: View {
                     Text("动作和拍速为估算。— 表示无数据。").font(.footnote).foregroundStyle(.secondary)
                 }
             }.padding(20)
-        }.background(courtWash.ignoresSafeArea()).navigationTitle("训练汇总").compactTitle()
+        }.background(courtWash.ignoresSafeArea()).navigationTitle("当天统计").compactTitle()
             .task(id:date) {
                 loading = true
                 error = false
@@ -487,7 +535,7 @@ private struct TrainingSummary: View {
                 Image("logo-jifeng").resizable().scaledToFit().frame(width:66,height:74).accessibilityHidden(true)
             }
             Text("本月已训练 \(month.count) 次").font(.headline).foregroundStyle(accent).padding(.top,12)
-            Text("本月累计 \(Int(month.seconds)/3600) 小时 \(Int(month.seconds)/60%60) 分").foregroundStyle(.secondary)
+            Text("当月累计 \(Int(month.seconds)/3600) 小时 \(Int(month.seconds)/60%60) 分").foregroundStyle(.secondary)
         }
     }
     private func metric(_ label:String,_ value:String,_ unit:String) -> some View {
@@ -514,42 +562,6 @@ private struct TrainingSummary: View {
                 }.clipShape(Capsule())
             }.frame(height:10)
         }
-    }
-}
-
-private struct Radar: View {
-    let scores:[Double?]
-    private let labels = ["爆发","活跃","耐力","对抗","进攻"]
-    var body: some View {
-        GeometryReader { geo in
-            let center = CGPoint(x:geo.size.width/2,y:geo.size.height/2)
-            let radius = min(center.x-38,center.y-34)
-            ZStack {
-                ForEach(1...5,id:\.self) { ring in
-                    Circle().stroke(slate.opacity(0.28),style:StrokeStyle(lineWidth:1,dash:[4,4]))
-                        .frame(width:radius*2*CGFloat(ring)/5).position(center)
-                }
-                Path { path in
-                    for i in 0..<5 { path.move(to:center); path.addLine(to:point(center,i,radius)) }
-                }.stroke(slate.opacity(0.22))
-                if scores.compactMap({$0}).count == 5 {
-                    let polygon = Path { path in
-                        path.addLines((0..<5).map { point(center,$0,radius*CGFloat(scores[$0] ?? 0)/100) })
-                        path.closeSubpath()
-                    }
-                    polygon.fill(primaryBlue.opacity(0.2))
-                    polygon.stroke(primaryBlue,lineWidth:2)
-                } else { Text("暂无完整数据").font(.caption) }
-                ForEach(0..<5,id:\.self) { i in
-                    Text(labels[i]+"\n"+number(scores[i])).font(.caption.bold()).multilineTextAlignment(.center)
-                        .position(point(center,i,radius+21))
-                }
-            }
-        }
-    }
-    private func point(_ c:CGPoint,_ i:Int,_ r:CGFloat) -> CGPoint {
-        let angle = CGFloat(i)*2*CGFloat.pi/5
-        return CGPoint(x:c.x+r*sin(angle),y:c.y-r*cos(angle))
     }
 }
 
@@ -595,6 +607,21 @@ private struct BackupView: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:18) {
                     ClubHeader(title:"导入导出")
+                    #if os(iOS)
+                    Text("分析与回看").font(.headline)
+                    VStack(spacing:12) {
+                        NavigationLink {
+                            VideoExports()
+                        } label: {
+                            backupRow("视频与逐拍数据","回看、校时，分别导出视频和时间轴 CSV","film.stack")
+                        }
+                        Divider()
+                        TrainingTableExport {
+                            backupRow("训练汇总表","每场一行，可用 Excel 或 Numbers 打开","tablecells")
+                        }
+                    }.buttonStyle(.plain).courtPanel()
+                    Text("训练备份").font(.headline)
+                    #endif
                     VStack(alignment:.leading,spacing:12) {
                         Button { importing = true } label: {
                             backupRow("导入训练记录","从 JSON 备份恢复，自动跳过重复场次","square.and.arrow.down")
@@ -608,13 +635,13 @@ private struct BackupView: View {
                                 exporting = true
                             } catch { message = "导出失败：" + error.localizedDescription }
                         } label: {
-                            backupRow("导出全部记录","将训练记录保存为 JSON 文件","square.and.arrow.up")
+                            backupRow("导出训练备份","将训练记录保存为 JSON 文件","square.and.arrow.up")
                         }
                     }.buttonStyle(.plain).courtPanel()
                     if !message.isEmpty { Text(message).foregroundStyle(primaryBlue).courtPanel() }
                     VStack(alignment:.leading,spacing:10) {
                         Label("备份内容",systemImage:"info.circle").font(.headline).foregroundStyle(ink)
-                        Text("心率、活动热量、逐拍识别、估算拍速和场地备注。轮转球局仅保存在本机。")
+                        Text("心率、活动热量、逐拍识别、估算拍速和场地备注。轮转球局、视频和手动标记不在 JSON 备份内。")
                         Text("导入不会写入 Apple 健康。备份包含个人健康数据，请妥善保存。")
                     }.font(.subheadline).foregroundStyle(slate).courtPanel()
                 }.padding(20)
