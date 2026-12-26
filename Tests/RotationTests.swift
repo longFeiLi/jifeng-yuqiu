@@ -1,6 +1,24 @@
 import Foundation
 @main struct RotationTests {
     static func main() throws {
+        let relay = "#接龙\r\n周六羽毛球\n1. 【报名】小林🌿\n2、阿南🎀\n3.小王🌿\n4．小夏🎀\n请提前到场"
+        var normal = DrawRules()
+        try normal.roster(relay,"")
+        assert(normal.players.map(\.name) == ["小林","阿南","小王","小夏"])
+        assert(normal.players.map(\.gender) == ["male","female","male","female"])
+        let mixed = Relay.columns(relay,mode:.mixed)
+        assert(mixed.0 == "小林\n小王" && mixed.1 == "阿南\n小夏")
+        var pairs = DrawRules(mode:.fixed)
+        try pairs.roster("周六\n1. 张三🌿＋李四🎀\n2、王五 + 小夏🎀","")
+        assert(pairs.players.map(\.name) == ["张三","李四","王五","小夏"])
+        assert(pairs.players.last?.gender == "female")
+        let ab = Relay.columns("A 组：\n1. 小林\n2. 小王\nB组\n1. 小夏\n2. 阿南",mode:.ab)
+        assert(ab.0 == "小林\n小王" && ab.1 == "小夏\n阿南")
+        do {
+            try normal.roster("小林🌿,小林🎀,小夏,小王","")
+            assertionFailure("重名未拦截")
+        } catch is DrawError {}
+        print("PASS 微信接龙、混双分栏、固定搭档、AB 分组、重名检查")
         let source = try String(contentsOfFile:"iPhone/Rotation/schedule.js",encoding:.utf8)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = DrawStore(folder:dir)

@@ -18,6 +18,54 @@ struct DrawPlayer: Codable {
     var name, gender, group: String
 }
 
+// Mirrors the mini program's utils/relay.js, with plain lists for manual entry.
+enum Relay {
+    static func entries(_ text: String, pairs: Bool = false) -> [String] {
+        let prefix = #"^\s*\d+[.．、)）]\s*"#
+        let lines = text.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in:.whitespaces) }
+        let numbered = lines.filter { $0.range(of:prefix,options:.regularExpression) != nil }
+        return (numbered.isEmpty ? lines : numbered).flatMap { line -> [String] in
+            let row = line.replacingOccurrences(of:prefix,with:"",options:.regularExpression)
+                .replacingOccurrences(of:#"^【[^】]*】\s*"#,with:"",options:.regularExpression)
+            if row.isEmpty || row.hasPrefix("#接龙") { return [] }
+            return pairs ? [row] : row.components(separatedBy:CharacterSet(charactersIn:",，、;；"))
+        }.map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    static func female(_ raw:String) -> Bool { raw.contains("🎀") || raw.hasSuffix(" 女") }
+    static func clean(_ raw:String) -> String {
+        raw.replacingOccurrences(of:"🌿",with:"").replacingOccurrences(of:"🎀",with:"")
+            .replacingOccurrences(of:#"\s+[男女]$"#,with:"",options:.regularExpression)
+            .replacingOccurrences(of:#"\s+"#,with:" ",options:.regularExpression)
+            .trimmingCharacters(in:.whitespaces)
+    }
+
+    static func columns(_ text:String, mode:DrawMode) -> (String,String) {
+        if mode == .ab || mode == .mixed {
+            let headers = mode == .ab ? ["A组","A队","A","B组","B队","B"] : ["男生","男","A队男生","女生","女","B队女生"]
+            var groups = ["",""]
+            var index = 0
+            var divided = false
+            for line in text.split(whereSeparator: \.isNewline) {
+                let key = line.uppercased().replacingOccurrences(of:#"[\s:：【】]"#,with:"",options:.regularExpression)
+                if let position = headers.firstIndex(of:key), key.count > 1 || line.contains("：") || line.contains(":") {
+                    index = position / 3
+                    divided = true
+                } else { groups[index] += String(line) + "\n" }
+            }
+            if divided {
+                return (entries(groups[0]).joined(separator:"\n"),entries(groups[1]).joined(separator:"\n"))
+            }
+        }
+        let rows = entries(text,pairs:mode == .fixed)
+        if mode == .mixed {
+            return (rows.filter { !female($0) }.map(clean).joined(separator:"\n"),
+                    rows.filter(female).map(clean).joined(separator:"\n"))
+        }
+        return (rows.joined(separator:"\n"),"")
+    }
+}
+
 struct DrawRules: Codable {
     var mode = DrawMode.rotation
     var courts = ["1"]
@@ -37,12 +85,14 @@ struct DrawRules: Codable {
     }
 
     mutating func roster(_ first: String, _ second: String) throws {
-        let a = Self.parse(first), b = Self.parse(second)
+        let a = Relay.entries(first), b = Relay.entries(second)
         var rows = [(String,String)]()
         switch mode {
         case .fixed:
-            for line in first.split(whereSeparator:{$0.isNewline}) {
-                let pair = line.components(separatedBy:CharacterSet.whitespaces.union(CharacterSet(charactersIn:"/／+、,，"))).filter{!$0.isEmpty}
+            for line in Relay.entries(first,pairs:true) {
+                let separators = CharacterSet(charactersIn:"/／+＋、,，")
+                let pair = line.components(separatedBy:line.rangeOfCharacter(from:separators) == nil ? .whitespaces : separators)
+                    .map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
                 guard pair.count == 2 else { throw DrawError("每行填写一对固定搭档，用空格隔开") }
                 rows += pair.map { ($0,"") }
             }
@@ -62,11 +112,11 @@ struct DrawRules: Codable {
         guard rows.count >= minimum else { throw DrawError("至少需要 \\(minimum) 人") }
         guard rows.count <= 100 else { throw DrawError("名单最多 100 人") }
         players = rows.map { raw, group in
-            let suffix = raw.hasSuffix(" 女") || raw.hasSuffix(" 男")
-            let name = (suffix ? String(raw.dropLast(2)) : raw).trimmingCharacters(in:.whitespaces)
-            let female = group == "女" || (group != "男" && raw.hasSuffix(" 女"))
+            let name = Relay.clean(raw)
+            let female = group == "女" || (group != "男" && Relay.female(raw))
             return DrawPlayer(name:name,gender:female ? "female":"male",group:group)
         }
+        guard players.allSatisfy({ !$0.name.isEmpty }) else { throw DrawError("请补全姓名") }
         guard Set(players.map(\.name)).count == players.count else { throw DrawError("名单有重名，请加后缀区分") }
     }
 
@@ -238,32 +288,6 @@ extension DrawMode: Identifiable {
     }
 }
 
-// Each side of the net shows the number of players on court.
-private struct CourtPreview: View {
-    let mode: DrawMode
-    var body: some View {
-        HStack(spacing:6) {
-            team
-            Rectangle().fill(.white.opacity(0.85)).frame(width:2)
-            team
-        }
-        .frame(width:58,height:42)
-        .overlay {
-            Rectangle().strokeBorder(.white.opacity(0.6),lineWidth:1).padding(4)
-        }
-        .background(mode.accent.gradient,in:RoundedRectangle(cornerRadius:8))
-        .accessibilityHidden(true)
-    }
-    private var team: some View {
-        VStack(spacing:5) {
-            Circle().fill(.white).frame(width:9,height:9)
-            if mode != .singles {
-                Circle().fill(mode == .mixed ? Color.yellow : .white).frame(width:9,height:9)
-            }
-        }.frame(width:12)
-    }
-}
-
 private enum RotationRoute: Hashable {
     case history, event(UUID)
 }
@@ -409,64 +433,107 @@ private struct DrawSetup: View {
     @State private var busy = false
     @State private var issue: String?
     private var mode: DrawMode { rules.mode }
+    @FocusState private var editing: Bool
+    @State private var expanded = false
+    @State private var previous: [String]?
+    private var split: Bool { mode == .ab || mode == .mixed }
     private var hint:String {
         switch mode {
-        case .ab: return "每行一人，两组人数相同。同一行始终互为对手。"
-        case .mixed: return "每行一人，男女各至少 2 人，自动匹配混双。"
-        case .fixed: return "每行一队，两人用空格隔开，如「小林 阿南」。"
-        default: return "每行一人，可粘贴接龙。女生姓名后加空格和「女」，如「小林 女」，默认男。"
+        case .ab: "可用「A组」「B组」分行标记。两组人数相同，同一行互为对手。"
+        case .mixed: "粘贴整段接龙，按 🌿 男、🎀 女分栏。未标记按男生处理，可手动调整。"
+        case .fixed: "每行一队，例如 1. 小林🌿 + 阿南🎀，也支持空格或全角＋。"
+        default: "每行一人，支持微信接龙。🌿 男、🎀 女，未标记按男生处理。"
         }
     }
+    private var summary:String {
+        let a = Relay.entries(first,pairs:mode == .fixed).count
+        let b = Relay.entries(second).count
+        if mode == .fixed { return "\(a) 队" }
+        if split { return mode == .mixed ? "男 \(a) · 女 \(b)" : "A 组 \(a) · B 组 \(b)" }
+        return "\(a) 人"
+    }
+
+    private func paste(_ text:String) {
+        let (a,b) = Relay.columns(text,mode:mode)
+        guard !a.isEmpty || !b.isEmpty else { issue = "没有识别到名单，请检查接龙内容"; return }
+        previous = [first,second]
+        first = a
+        second = b
+        editing = false
+    }
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section("球局") {
-                    TextField("球局名称（可选）",text:$title)
-                    Picker(selection:$rules.mode) {
-                        ForEach(DrawMode.allCases,id:\.self) { Text($0.label).tag($0) }
-                    } label: {
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    VStack(alignment:.leading,spacing:14) {
                         HStack {
-                            CourtPreview(mode:mode)
-                            Text("轮转模式").font(.headline)
+                            Label("接龙名单",systemImage:"person.2.fill").font(.headline)
+                            Spacer()
+                            Text(summary).font(.subheadline.bold()).foregroundStyle(courtTeal)
                         }
-                    }.pickerStyle(.menu).onChange(of:rules.mode) {
-                        rounds = mode.defaultRounds
-                    }
-                    LabeledContent("场地编号") {
-                        TextField("如 1、2、3",text:$courts).multilineTextAlignment(.trailing)
-                    }
-                    Text("1–6 块场地，多个编号用逗号隔开").font(.caption).foregroundStyle(.secondary)
-                }
-                Section("名单") {
-                    Text(hint).font(.callout).foregroundStyle(.secondary)
-                    names(mode == .ab ? "A 组" : mode == .mixed ? "男生" : "参赛名单",$first)
-                    if mode == .ab || mode == .mixed { names(mode == .ab ? "B 组" : "女生",$second) }
-                }
-                Section("排阵规则") {
-                    if mode == .fixed {
-                        Picker("赛制",selection:$rules.fixedTeamScheduleType) {
-                            Text("单循环").tag("single")
-                            Text("双循环").tag("double")
-                            Text("小组淘汰").tag("group_knockout")
+                        HStack {
+                            PasteButton(payloadType:String.self) { values in
+                                paste(values.joined(separator:"\n"))
+                            }.tint(courtTeal).controlSize(.large)
+                            Text(split ? "完整接龙并分栏" : "完整接龙").font(.subheadline)
+                            Spacer()
+                            if let previous {
+                                Button("撤销") {
+                                    first = previous[0]
+                                    second = previous[1]
+                                    self.previous = nil
+                                }.font(.subheadline)
+                            }
                         }
-                    }
-                    if mode != .fixed || rules.fixedTeamScheduleType != "group_knockout" {
-                        Stepper(rounds == 0 ? "完整赛制" : "轮数  \(rounds)",value:$rounds,in:(mode == .fixed ? 0:1)...50)
-                    }
-                    if mode == .rotation {
-                        Toggle("避免男双对女双",isOn:$rules.avoidMaleVsFemale)
-                        Toggle("优先混双",isOn:$rules.preferMixedDoubles)
-                        Toggle("优先新搭档",isOn:$rules.preferNewPartner)
-                        Toggle("优先新对手",isOn:$rules.preferNewOpponent)
-                    }
-                }
+                        Text(hint).font(.subheadline).foregroundStyle(.secondary)
+                        HStack(alignment:.top,spacing:10) {
+                            names(mode == .ab ? "A 组" : mode == .mixed ? "男生" : mode == .fixed ? "搭档名单" : "参赛名单",$first)
+                            if split { names(mode == .ab ? "B 组" : "女生",$second) }
+                        }
+                    }.padding(18).background(.white,in:RoundedRectangle(cornerRadius:22))
+                    DisclosureGroup("球局设置",isExpanded:$expanded) {
+                        VStack(alignment:.leading,spacing:14) {
+                            TextField("球局名称（可选）",text:$title).focused($editing)
+                            LabeledContent("场地编号") {
+                                TextField("如 1、2、3",text:$courts).multilineTextAlignment(.trailing).focused($editing)
+                            }
+                            Text("1–6 块场地，多个编号用逗号隔开").font(.caption).foregroundStyle(.secondary)
+                            if mode == .fixed {
+                                Picker("赛制",selection:$rules.fixedTeamScheduleType) {
+                                    Text("单循环").tag("single")
+                                    Text("双循环").tag("double")
+                                    Text("小组淘汰").tag("group_knockout")
+                                }
+                            }
+                            if mode != .fixed || rules.fixedTeamScheduleType != "group_knockout" {
+                                Stepper(rounds == 0 ? "完整赛制" : "轮数  \(rounds)",value:$rounds,in:(mode == .fixed ? 0:1)...50)
+                            }
+                            if mode == .rotation {
+                                Toggle("避免男双对女双",isOn:$rules.avoidMaleVsFemale)
+                                Toggle("优先混双",isOn:$rules.preferMixedDoubles)
+                                Toggle("优先新搭档",isOn:$rules.preferNewPartner)
+                                Toggle("优先新对手",isOn:$rules.preferNewOpponent)
+                            }
+                        }.padding(.top,14)
+                    }.padding(18).background(.white,in:RoundedRectangle(cornerRadius:22))
+                }.padding(.horizontal,18).padding(.vertical,10)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge:.bottom) {
                 Button(action:generate) {
-                    Label(busy ? "排阵中…" : "生成对阵并保存",systemImage:"arrow.triangle.2.circlepath")
+                    Label(busy ? "排阵中…" : "开始对局",systemImage:"play.fill")
                         .font(.headline).frame(maxWidth:.infinity).padding().foregroundStyle(.white)
                         .background(drawAction,in:RoundedRectangle(cornerRadius:18))
-                }.buttonStyle(.plain).listRowInsets(EdgeInsets()).listRowBackground(Color.clear).disabled(busy)
-            }.formStyle(.grouped).scrollContentBackground(.hidden).background(courtWash.ignoresSafeArea()).navigationTitle("新建球局")
-            .toolbar { Button("取消") { dismiss() }.disabled(busy) }
+                }.buttonStyle(.plain).padding(.horizontal,18).padding(.vertical,8)
+            }
+            .background(courtWash.ignoresSafeArea()).navigationTitle(mode.label)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
+                if editing {
+                    ToolbarItem(placement:.confirmationAction) { Button("完成") { editing = false } }
+                }
+            }
             .disabled(busy).interactiveDismissDisabled(busy)
             .alert("无法排阵",isPresented:Binding(get:{issue != nil},set:{_ in issue = nil})) {
                 Button("修改") {}
@@ -479,10 +546,14 @@ private struct DrawSetup: View {
     func names(_ label:String,_ binding:Binding<String>) -> some View {
         VStack(alignment:.leading) {
             Text(label).font(.subheadline.bold())
-            TextEditor(text:binding).frame(minHeight:90).padding(5).overlay(RoundedRectangle(cornerRadius:8).stroke(.gray.opacity(0.3)))
+            TextEditor(text:binding).focused($editing).frame(height:180)
+                .scrollContentBackground(.hidden).padding(6)
+                .background(courtTeal.opacity(0.055),in:RoundedRectangle(cornerRadius:12))
+                .autocorrectionDisabled()
         }
     }
     func generate() {
+        editing = false
         busy = true
         Task { @MainActor in
             defer { busy = false }
@@ -491,10 +562,13 @@ private struct DrawSetup: View {
                 config.courts = DrawRules.parse(courts.replacingOccurrences(of:"、",with:","))
                 guard (1...6).contains(config.courts.count), Set(config.courts).count == config.courts.count else { throw DrawError("请填 1–6 个不同的场地编号") }
                 config.rotationBatchCount = rounds == 0 ? nil : rounds
-                try config.roster(first,second)
+                let autoSplit = split && second.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+                let (a,b) = autoSplit ? Relay.columns(first,mode:mode) : (first,second)
+                try config.roster(a,b)
                 guard let url = Bundle.main.url(forResource:"schedule",withExtension:"js",subdirectory:"Rotation") else { throw DrawError("缺少本地排阵文件") }
                 let input = config
                 let matches = try await Task.detached { try input.schedule(source:String(contentsOf:url,encoding:.utf8)) }.value
+                guard !matches.isEmpty else { throw DrawError("没有生成对阵，请检查名单和场地") }
                 let name = title.trimmingCharacters(in:.whitespacesAndNewlines)
                 try save(DrawEvent(title:name.isEmpty ? mode.label : name,rules:config,matches:matches))
             } catch { issue = error.localizedDescription }
