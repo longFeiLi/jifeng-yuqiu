@@ -424,7 +424,7 @@ struct ClipTimeline {
         if let comparison {
             for (i,j) in comparison.paired {
                 let shot = shots[i]
-                rows.append((comparison.sounds[j],"估算本人击球,,\(shot.name),\(decimal(shot.speed))"))
+                rows.append((comparison.sounds[j],"挥拍同步声响,,\(shot.name),\(decimal(shot.speed))"))
             }
             for time in comparison.unpairedSounds { rows.append((time,"未匹配声响,,,")) }
         }

@@ -19,10 +19,15 @@
 		AF000000000000000000001B /* Rotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0000000000000000000007 /* Rotation.swift */; };
 		B1000000000000000000001B /* Video.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* Video.swift */; };
 		B2000000000000000000001B /* Technique.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000007 /* Technique.swift */; };
+		B3000000000000000000001B /* ShuttleScan.swift in Sources */ = {isa = PBXBuildFile; fileRef = B30000000000000000000007 /* ShuttleScan.swift */; };
+		B4000000000000000000001B /* RallyAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = B40000000000000000000007 /* RallyAnalysis.swift */; };
+		B5000000000000000000001B /* RallyStudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = B50000000000000000000007 /* RallyStudio.swift */; };
+		B6000000000000000000001B /* TrackNet.mlpackage in Sources */ = {isa = PBXBuildFile; fileRef = B60000000000000000000007 /* TrackNet.mlpackage */; };
 		AB000000000000000000001F /* RallyWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = AB000000000000000000000C /* RallyWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AC0000000000000000000001 /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000000 /* Dashboard.swift */; };
 		AC0000000000000000000002 /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000000 /* Dashboard.swift */; };
 		AD0000000000000000000004 /* Charts in Resources */ = {isa = PBXBuildFile; fileRef = AD0000000000000000000003 /* Charts */; };
+		B70000000000000000000004 /* ModelNotices in Resources */ = {isa = PBXBuildFile; fileRef = B70000000000000000000003 /* ModelNotices */; };
 		AF0000000000000000000004 /* Rotation in Resources */ = {isa = PBXBuildFile; fileRef = AF0000000000000000000003 /* Rotation */; };
 		AE0000000000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE0000000000000000000001 /* Assets.xcassets */; };
 		AE0000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE0000000000000000000002 /* Assets.xcassets */; };
@@ -61,6 +66,10 @@
 		AF0000000000000000000007 /* Rotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Rotation.swift; sourceTree = "<group>"; };
 		B10000000000000000000007 /* Video.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Video.swift; sourceTree = "<group>"; };
 		B20000000000000000000007 /* Technique.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Technique.swift; sourceTree = "<group>"; };
+		B30000000000000000000007 /* ShuttleScan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShuttleScan.swift; sourceTree = "<group>"; };
+		B40000000000000000000007 /* RallyAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RallyAnalysis.swift; sourceTree = "<group>"; };
+		B50000000000000000000007 /* RallyStudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RallyStudio.swift; sourceTree = "<group>"; };
+		B60000000000000000000007 /* TrackNet.mlpackage */ = {isa = PBXFileReference; lastKnownFileType = folder.mlpackage; path = TrackNet.mlpackage; sourceTree = "<group>"; };
 		AB0000000000000000000008 /* Watch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Watch.swift; sourceTree = "<group>"; };
 		AB0000000000000000000009 /* Phone.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Phone.plist; sourceTree = "<group>"; };
 		AB000000000000000000000A /* Watch.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Watch.plist; sourceTree = "<group>"; };
@@ -69,6 +78,7 @@
 		AB0000000000000000000017 /* Rally.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Rally.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC0000000000000000000000 /* Dashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dashboard.swift; sourceTree = "<group>"; };
 		AD0000000000000000000003 /* Charts */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Charts; sourceTree = "<group>"; };
+		B70000000000000000000003 /* ModelNotices */ = {isa = PBXFileReference; lastKnownFileType = folder; path = ModelNotices; sourceTree = "<group>"; };
 		AF0000000000000000000003 /* Rotation */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Rotation; sourceTree = "<group>"; };
 		AE0000000000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		AE0000000000000000000002 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -102,8 +112,13 @@
 				AF0000000000000000000007 /* Rotation.swift */,
 				B10000000000000000000007 /* Video.swift */,
 				B20000000000000000000007 /* Technique.swift */,
+				B30000000000000000000007 /* ShuttleScan.swift */,
+				B40000000000000000000007 /* RallyAnalysis.swift */,
+				B50000000000000000000007 /* RallyStudio.swift */,
+				B60000000000000000000007 /* TrackNet.mlpackage */,
 				AB0000000000000000000009 /* Phone.plist */,
 				AD0000000000000000000003 /* Charts */,
+				B70000000000000000000003 /* ModelNotices */,
 				AF0000000000000000000003 /* Rotation */,
 			);
 			path = iPhone;
@@ -201,6 +216,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AD0000000000000000000004 /* Charts in Resources */,
+				B70000000000000000000004 /* ModelNotices in Resources */,
 				AF0000000000000000000004 /* Rotation in Resources */,
 				AE0000000000000000000003 /* Assets.xcassets in Resources */,
 			);
@@ -242,6 +258,10 @@
 				AF000000000000000000001B /* Rotation.swift in Sources */,
 				B1000000000000000000001B /* Video.swift in Sources */,
 				B2000000000000000000001B /* Technique.swift in Sources */,
+				B3000000000000000000001B /* ShuttleScan.swift in Sources */,
+				B4000000000000000000001B /* RallyAnalysis.swift in Sources */,
+				B5000000000000000000001B /* RallyStudio.swift in Sources */,
+				B6000000000000000000001B /* TrackNet.mlpackage in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

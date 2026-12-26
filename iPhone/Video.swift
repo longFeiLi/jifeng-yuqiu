@@ -92,6 +92,8 @@ struct Clip: Identifiable {
     func delete(_ clip:Clip) {
         do {
             try FileManager.default.removeItem(at:clip.url)
+            try? FileManager.default.removeItem(at:clip.analysisCache)
+            UserDefaults.standard.removeObject(forKey:clip.cornerKey)
             UserDefaults.standard.removeObject(forKey:"review."+clip.id)
             try? FileManager.default.removeItem(at:URL.cachesDirectory.appendingPathComponent("impacts-v1-"+clip.id+".json"))
             reload()
@@ -366,7 +368,7 @@ private struct MovieImport:View {
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
             Label("选择视频复盘",systemImage:"figure.badminton").font(.headline)
-            Text("仅在本机分析，保留一份副本。云端视频需先下载。").font(.caption).foregroundStyle(slate)
+            Text("横屏追踪球路与回合。导入会保存一份副本，云端视频需先下载。").font(.caption).foregroundStyle(slate)
             HStack {
                 PhotosPicker(selection:$selected,matching:.videos,preferredItemEncoding:.current) {
                     Label("相册",systemImage:"photo.on.rectangle").frame(maxWidth:.infinity)
@@ -405,7 +407,7 @@ private struct MovieImport:View {
                 }
             }
         }
-        .sheet(item:$review) { ClipReview(clip:$0) }
+        .fullScreenCover(item:$review) { RallyStudio(clip:$0) }
     }
     private func receive(_ url:URL,temporary:Bool) async {
         error = ""
@@ -438,7 +440,7 @@ struct VideoHome:View {
                 ClubHeader(category:"比赛回看",title:match.map { "第 \($0.index+1) 局视频" } ?? "视频")
                 VStack(alignment:.leading,spacing:16) {
                     Label("分段录像",systemImage:"video.fill").font(.title2.bold())
-                    Text("架好手机，用手表开始或暂停。每次暂停都会保存一段带声音的视频。")
+                    Text("建议横放手机，固定在底线后方，拍全四角。用手表开始或暂停，每段都能复盘。")
                         .font(.subheadline).lineSpacing(4)
                     Button { capture = true } label: {
                         Label("打开相机",systemImage:"camera.fill").font(.headline).foregroundStyle(primaryBlue)
@@ -532,7 +534,7 @@ private struct ClipRow:View {
         .confirmationDialog("删除后无法恢复",isPresented:$remove,titleVisibility:.visible) {
             Button("删除视频",role:.destructive) { VideoLibrary.shared.delete(clip) }
         }
-        .sheet(isPresented:$review) { ClipReview(clip:clip) }
+        .fullScreenCover(isPresented:$review) { RallyStudio(clip:clip) }
     }
 }
 
@@ -542,7 +544,7 @@ struct VideoExports:View {
         ScrollView {
             LazyVStack(alignment:.leading,spacing:14) {
                 MovieImport(match:nil)
-                Text("点视频查看动作建议、半速回放和逐拍数据。点右侧菜单分享原视频。明细包含心率，请谨慎分享。")
+                Text("点视频进入横屏复盘，查看球路、四人分析和逐拍数据。点右侧菜单分享原视频。明细包含心率，请谨慎分享。")
                     .font(.subheadline).foregroundStyle(slate)
                 if library.clips.isEmpty {
                     ContentUnavailableView("暂无本机视频",systemImage:"film")
@@ -554,7 +556,7 @@ struct VideoExports:View {
     }
 }
 
-private struct CSVFile:FileDocument {
+struct CSVFile:FileDocument {
     static var readableContentTypes:[UTType] { [.commaSeparatedText] }
     let data:Data
     init(_ data:Data = Data()) { self.data = data }
@@ -603,7 +605,7 @@ struct TrainingTableExport<Label:View>:View {
     }
 }
 
-private enum AudioScan {
+enum AudioScan {
     enum Failure:LocalizedError {
         case silent, unreadable
         var errorDescription:String? {
@@ -655,7 +657,7 @@ private struct ReviewNotes:Codable {
     var marks:[Double] = []
 }
 
-private struct ClipReview:View {
+struct ClipReview:View {
     let clip:Clip
     @Environment(\.dismiss) private var dismiss
     @State private var player:AVPlayer
@@ -674,7 +676,9 @@ private struct ClipReview:View {
     @State private var matchedIDs = Set<UUID>()
     @State private var smashOnly = false
 
-    init(clip:Clip) {
+    let visualTimes:[Double]
+    init(clip:Clip,visualTimes:[Double]) {
+        self.visualTimes = visualTimes
         self.clip = clip
         _player = State(initialValue:AVPlayer(url:clip.url))
         let data = UserDefaults.standard.data(forKey:"review."+clip.id) ?? Data()
@@ -765,8 +769,8 @@ private struct ClipReview:View {
                 Text("近端 · 右手").tag(false)
                 Text("远端 · 右手").tag(true)
             }.pickerStyle(.segmented)
-            if !scanning && track?.shots.isEmpty == true && (sounds ?? []).isEmpty && length >= 1.2 {
-                Text("没有挥拍时间或击球声。暂停在举拍最高点，可分析这一拍。").font(.caption).foregroundStyle(slate)
+            if !scanning && track?.shots.isEmpty == true && visualTimes.isEmpty && length >= 1.2 {
+                Text("没有定位到挥拍时刻。暂停在举拍最高点，可分析这一拍。").font(.caption).foregroundStyle(slate)
                 Button("分析当前画面前后",systemImage:"scope") {
                     player.pause()
                     sourceTimes = [min(length-0.66,max(0.5,position))]
@@ -809,7 +813,7 @@ private struct ClipReview:View {
             matchedIDs = Set(result.paired.keys.map { track.shots[$0].id })
         }
         if !scanning,let track {
-            sourceTimes = PoseReader.candidates(track:track,sounds:sounds,match:comparison)
+            sourceTimes = PoseReader.candidates(track:track,sounds:visualTimes,match:nil)
         }
         if let data = try? JSONEncoder().encode(notes) { UserDefaults.standard.set(data,forKey:"review."+clip.id) }
     }
@@ -918,7 +922,7 @@ private struct ClipReview:View {
         defer {
             scanning = false
             if !Task.isCancelled,let track {
-                sourceTimes = PoseReader.candidates(track:track,sounds:sounds,match:comparison)
+                sourceTimes = PoseReader.candidates(track:track,sounds:visualTimes,match:nil)
             }
         }
         do {
@@ -942,7 +946,7 @@ private struct ClipReview:View {
     }
     @ViewBuilder private func analysisPanel(_ track:ClipTimeline)->some View {
         VStack(alignment:.leading,spacing:14) {
-            Label("击球对比",systemImage:"waveform").font(.headline).foregroundStyle(primaryBlue)
+            Label("手表与声音辅助对照",systemImage:"applewatch").font(.headline).foregroundStyle(primaryBlue)
             if scanning {
                 HStack { ProgressView(); Text("正在本机分析击球声…").font(.subheadline) }
             } else if !scanError.isEmpty {
@@ -952,7 +956,7 @@ private struct ClipReview:View {
                 HStack {
                     reviewMetric("手表挥拍",track.hasMotion ? "\(track.shots.count)" : "—",RallyPalette.navy)
                     reviewMetric("疑似击球声","\(comparison.sounds.count)",.orange)
-                    reviewMetric("估算本人击球",track.hasMotion && !comparison.sounds.isEmpty ? "\(count)" : "—",primaryBlue)
+                    reviewMetric("同步声响",track.hasMotion && !comparison.sounds.isEmpty ? "\(count)" : "—",primaryBlue)
                 }
                 if track.hasMotion {
                     Text("未匹配挥拍 \(track.shots.count-count) 次 · 独立声响 \(comparison.sounds.count-count) 次")
@@ -969,7 +973,7 @@ private struct ClipReview:View {
                         Text("没有稳定的时间差，按原时间对比。").font(.caption)
                     }
                 }
-                Text("仅将挥拍前后 0.12 秒内匹配的击球声计入本人估算。邻场、对手和漏音会影响结果，原训练记录保持不变。")
+                Text("同步声响仅表示挥拍前后 0.12 秒内有瞬态声音，不作为球场触球计数。")
                     .font(.caption).foregroundStyle(slate)
                 if !comparison.sounds.isEmpty {
                     DisclosureGroup("按击球声回看") {

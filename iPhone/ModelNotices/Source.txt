@@ -1,0 +1,4 @@
+TrackNetV3 badminton checkpoint: https://github.com/qaz812345/TrackNetV3
+Core ML port: https://github.com/gericapo98/tracknet-coreml/releases/tag/v0.1.0
+TrackNet.mlpackage.zip SHA-256: f5e07b6a5220c156041bb1e06278e2c1f34e64775055b29535182c7a926b32bb
+The original package is compiled locally by Xcode. See MIT notices in this folder.
