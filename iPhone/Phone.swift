@@ -47,9 +47,129 @@ struct PhoneTabs: View {
 }
 
 struct History: View {
+    @State private var today = CourtStats()
+    @State private var sessions = [UUID:CourtStats]()
+    @State private var showingSummary = false
+    @State private var courts = [UUID:String]()
+    @State private var games = [Game]()
+    @State private var error = ""
+    @State private var loading = false
+    @State private var refreshID = UUID()
+    @Environment(\.scenePhase) private var phase
+    #if os(macOS)
+    @State private var since: Date?
+    func simulate(_ on: Bool) {
+        if on { since = Date() }
+        else if let start = since {
+            let length = max(1,Date().timeIntervalSince(start)*60)
+            add(length)
+            since = nil
+        }
+    }
+    func add(_ length: Double) {
+        let now = Date()
+        let game = Game(id:UUID(),start:now.addingTimeInterval(-length),end:now,duration:length,energy:length/11.25)
+        sessions[game.id] = CourtStats.single(Demo.report(game.start,game.end,[game]).total,motion:true)
+        games.insert(game,at:0)
+        today.include(Demo.report(game.start,game.end,[game]),on:now)
+    }
+    #else
+    func refresh() async {
+        let token = UUID()
+        refreshID = token
+        loading = true
+        defer { if refreshID == token { loading = false } }
+        do {
+            let summary = try await LocalSummary.load(Date())
+            guard token == refreshID else { return }
+            games = summary.games
+            today = summary.today
+            sessions = summary.sessions
+            courts = Dictionary(uniqueKeysWithValues:games.map { ($0.id,Archive.court($0.id)) })
+            error = ""
+        } catch { if refreshID == token { self.error = error.localizedDescription } }
+    }
+    #endif
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    HStack {
+                        ClubHeader(title:"今日训练")
+                        Spacer()
+                        #if os(iOS)
+                        if loading { ProgressView() }
+                        else { Button("刷新",systemImage:"arrow.clockwise"){ Task { await refresh() } }.labelStyle(.iconOnly).foregroundStyle(primaryBlue).frame(width:44,height:44).background(.white,in:Circle()) }
+                        #endif
+                    }
+                    #if os(macOS)
+                    VStack(alignment:.leading,spacing:12) {
+                        Toggle("模拟手表开关",isOn:Binding(get:{since != nil},set:simulate)).toggleStyle(.switch).font(.headline)
+                        if let since {
+                            TimelineView(.periodic(from:since,by:1)) { context in
+                                Text(elapsed(max(0,context.date.timeIntervalSince(since))*60)).font(.title.monospacedDigit())
+                            }
+                        }
+                        Text("仅演示 · 1 秒模拟 1 分钟，关闭后生成一场，退出后清空。").font(.callout)
+                        Button("生成 3 小时 9 分钟示例"){ add(11340) }.disabled(since != nil).buttonStyle(.borderedProminent)
+                    }.courtPanel()
+                    #endif
+                    if !error.isEmpty { Text(error).foregroundStyle(coral) }
+                    Button { showingSummary = true } label: {
+                        HStack {
+                            Image(systemName:"chart.bar.xaxis").font(.title2).frame(width:44,height:44).background(.white.opacity(0.18),in:RoundedRectangle(cornerRadius:13))
+                            VStack(alignment:.leading,spacing:5) {
+                                Text("训练汇总").font(.headline)
+                                let month = MonthTotal(games,date:Date())
+                                Text("本月 \(month.count) 次  ·  \(elapsed(month.seconds))").font(.subheadline.monospacedDigit())
+                            }
+                            Spacer()
+                            Image(systemName:"chevron.right")
+                        }.padding(18).foregroundStyle(.white)
+                         .background(drawAction,in:RoundedRectangle(cornerRadius:20))
+                    }.buttonStyle(.plain)
+                    HStack {
+                        Text(Date.now.formatted(.dateTime.month().day().weekday())).font(.headline)
+                        Spacer()
+                        Text("已记录 \(today.games) 场").foregroundStyle(primaryBlue)
+                    }
+                    Dashboard(stats:today)
+                    if games.isEmpty && !loading {
+                        VStack(alignment:.leading,spacing:10) {
+                            Label("暂无训练记录",systemImage:"applewatch").font(.headline).foregroundStyle(primaryBlue)
+                            Text("在手表上开始训练，结束并保存后，记录会同步到这里。")
+                            #if os(iOS)
+                            Text("若未同步，可点手表上的同步按钮重传。").font(.footnote)
+                            #endif
+                        }.courtPanel()
+                    }
+                }.padding(20)
+            }.background(courtWash.ignoresSafeArea())
+            .navigationDestination(isPresented:$showingSummary) {
+                MonthlyHistory(games:games,sessions:sessions,courts:courts)
+            }
+            #if os(iOS)
+            .task { await refresh() }
+            .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in Task { await refresh() } }
+            .onReceive(NotificationCenter.default.publisher(for:Transfer.changed)) { note in
+                if let message = note.object as? String { error = message }
+                else { Task { await refresh() } }
+            }
+            .onChange(of:phase) { if phase == .active { Task { await refresh() } } }
+            #endif
+        }
+    }
+}
+
+private struct MonthlyHistory:View {
+    let games:[Game]
+    let sessions:[UUID:CourtStats]
+    let courts:[UUID:String]
+    @State private var query = ""
+    @State private var searching = false
+    @State private var expanded = true
     @State private var month = Calendar.current.dateInterval(of:.month,for:Date())!.start
     @State private var day:Date?
-    @State private var currentMonth = Calendar.current.dateInterval(of:.month,for:Date())!.start
     private var calendar:Calendar { .current }
     private var monthGames:[Game] {
         guard let range = calendar.dateInterval(of:.month,for:month) else { return [] }
@@ -79,187 +199,143 @@ struct History: View {
             let end = calendar.date(byAdding:.day,value:1,to:date) ?? date
             return inMonth.contains { $0.start < end && $0.end > date }
         })
-        return VStack(spacing:10) {
-            HStack {
-                Button { move(-1) } label: { Image(systemName:"chevron.left").frame(width:36,height:38) }.accessibilityLabel("上个月")
-                Spacer()
-                Text(month.formatted(.dateTime.year().month(.wide))).font(.headline)
-                Spacer()
-                Button { move(1) } label: { Image(systemName:"chevron.right").frame(width:36,height:38) }
-                    .accessibilityLabel("下个月").disabled(calendar.isDate(month,equalTo:Date(),toGranularity:.month))
-            }
-            HStack {
-                monthValue("训练天数","\(active.count) 天")
-                monthValue("训练场次","\(total.count) 场")
-                monthValue("累计时长",elapsed(total.seconds))
-            }.padding(.vertical,14).foregroundStyle(.white).background(drawAction,in:RoundedRectangle(cornerRadius:15))
-            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:2),count:7),spacing:3) {
-                ForEach(Array("一二三四五六日"),id:\.self) { d in Text(String(d)).font(.caption).foregroundStyle(slate) }
-                ForEach(0..<gap,id:\.self) { _ in Color.clear.frame(height:34) }
-                ForEach(dates,id:\.self) { date in
-                    let trained = active.contains(date)
-                    let selected = day == date
-                    Button {
-                        query = ""
-                        day = selected ? nil : date
-                    } label: {
-                        Text("\(calendar.component(.day,from:date))").font(.subheadline.weight(trained ? .bold : .regular))
-                            .foregroundStyle(selected ? .white : trained ? primaryBlue : slate)
-                            .frame(width:34,height:34)
-                            .background(selected ? primaryBlue : trained ? primaryBlue.opacity(0.12) : .clear,in:Circle())
-                            .overlay { if calendar.isDateInToday(date) { Circle().stroke(primaryBlue,lineWidth:1) } }
-                    }.disabled(!trained).accessibilityLabel("\(date.formatted(date:.abbreviated,time:.omitted)) \(trained ? "有训练" : "无训练")")
+        return VStack(spacing:0) {
+            VStack(alignment:.leading,spacing:16) {
+                HStack {
+                    Text(month.formatted(.dateTime.year().month(.wide))).font(.title3.bold())
+                    Spacer()
+                    if !calendar.isDate(month,equalTo:Date(),toGranularity:.month) {
+                        Button("本月") {
+                            month = calendar.dateInterval(of:.month,for:Date())!.start
+                            day = nil
+                            query = ""
+                        }.font(.subheadline.bold())
+                    }
+                    Button { move(-1) } label: { arrow("chevron.left") }.accessibilityLabel("上个月")
+                    Button { move(1) } label: { arrow("chevron.right") }
+                        .accessibilityLabel("下个月").disabled(calendar.isDate(month,equalTo:Date(),toGranularity:.month))
+                        .opacity(calendar.isDate(month,equalTo:Date(),toGranularity:.month) ? 0.35 : 1)
                 }
+                HStack(spacing:8) {
+                    metric("累计时长",elapsed(total.seconds),large:true)
+                    Divider().overlay(.white.opacity(0.3)).frame(height:34)
+                    metric("训练天数","\(active.count)")
+                    metric("训练场次","\(total.count)")
+                }
+            }.padding(18).foregroundStyle(.white).tint(.white).background(drawAction)
+            if expanded {
+                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:0),count:7),spacing:3) {
+                    ForEach(Array("一二三四五六日"),id:\.self) { d in
+                        Text(String(d)).font(.caption).foregroundStyle(slate).padding(.bottom,5)
+                    }
+                    ForEach(0..<gap,id:\.self) { _ in Color.clear.frame(height:36) }
+                    ForEach(dates,id:\.self) { date in
+                        dateCell(date,trained:active.contains(date))
+                    }
+                }.padding(.horizontal,10).padding(.top,14)
+            }
+            Button {
+                withAnimation(.easeInOut(duration:0.2)) { expanded.toggle() }
+            } label: {
+                Label(expanded ? "收起月历" : "展开月历",systemImage:expanded ? "chevron.up" : "chevron.down")
+                    .font(.caption.weight(.medium)).foregroundStyle(slate).frame(maxWidth:.infinity,minHeight:38)
+            }
+        }.background(.white).clipShape(RoundedRectangle(cornerRadius:20))
+    }
+    private func arrow(_ name:String)->some View {
+        Image(systemName:name).font(.subheadline.bold()).frame(width:34,height:34)
+            .background(.white.opacity(0.16),in:Circle())
+    }
+    private func metric(_ title:String,_ value:String,large:Bool = false)->some View {
+        VStack(spacing:5) {
+            Text(value).font(.system(size:large ? 26 : 23,weight:.bold,design:.rounded))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+            Text(title).font(.caption).opacity(0.9)
+        }.frame(minWidth:large ? 110 : 54,maxWidth:.infinity)
+    }
+    private func dateCell(_ date:Date,trained:Bool)->some View {
+        let selected = day == date
+        let today = calendar.isDateInToday(date)
+        return Button {
+            query = ""
+            day = selected ? nil : date
+        } label: {
+            Text("\(calendar.component(.day,from:date))")
+                .font(.subheadline.weight(trained || today ? .bold : .regular))
+                .foregroundStyle(selected ? .white : trained || today ? primaryBlue : slate)
+                .frame(width:36,height:36)
+                .background(selected ? primaryBlue : .clear,in:Circle())
+                .overlay(alignment:.bottom) {
+                    if trained { Circle().fill(selected ? .white : primaryBlue).frame(width:4,height:4).padding(.bottom,3) }
+                }
+                .overlay { if today && !selected { Circle().stroke(primaryBlue.opacity(0.35)) } }
+        }.disabled(!trained)
+            .accessibilityLabel("\(date.formatted(date:.abbreviated,time:.omitted)) \(trained ? "有训练" : "无训练")")
+    }
+    var body:some View {
+        let results = filtered
+        ScrollView {
+            LazyVStack(alignment:.leading,spacing:14) {
+                if searching {
+                    TextField("跨月搜索场地或日期",text:$query).textFieldStyle(.roundedBorder)
+                }
+                if query.isEmpty { calendarCard }
+                HStack {
+                    Text(!query.isEmpty ? "搜索结果" : day?.formatted(.dateTime.month().day()) ?? "当月记录").font(.headline)
+                    Text("\(results.count) 场").font(.caption.bold()).foregroundStyle(primaryBlue)
+                        .padding(.horizontal,9).padding(.vertical,4).background(primaryBlue.opacity(0.09),in:Capsule())
+                    Spacer()
+                    if let day,query.isEmpty {
+                        NavigationLink("当天统计") { TrainingSummary(games:games,date:day) }
+                        Button("整月") { self.day = nil }
+                    }
+                }.font(.subheadline).padding(.top,4)
+                if results.isEmpty {
+                    Text(query.isEmpty ? "当月暂无训练记录" : "没有匹配的训练记录")
+                        .foregroundStyle(slate).frame(maxWidth:.infinity).padding(.vertical,26).courtPanel()
+                }
+                ForEach(results) { game in
+                    NavigationLink { Details(game:game) } label: { row(game) }.buttonStyle(.plain)
+                }
+            }.padding(16)
+        }.background(courtWash.ignoresSafeArea()).navigationTitle("训练汇总").compactTitle()
+            .toolbar {
+                Button {
+                    searching.toggle()
+                    query = ""
+                } label: { Image(systemName:searching ? "xmark" : "magnifyingglass") }
+                    .accessibilityLabel(searching ? "关闭搜索" : "搜索记录")
+            }
+    }
+    private func row(_ game:Game)->some View {
+        let stats = sessions[game.id]
+        return VStack(alignment:.leading,spacing:12) {
+            HStack(spacing:10) {
+                Image(systemName:"figure.badminton").font(.title3).foregroundStyle(primaryBlue)
+                    .frame(width:40,height:40).background(primaryBlue.opacity(0.09),in:Circle())
+                VStack(alignment:.leading,spacing:3) {
+                    Text(game.start.formatted(.dateTime.month().day().weekday())).font(.headline)
+                    Text(clock(game.start)+" – "+clock(game.end)).font(.caption.monospacedDigit()).foregroundStyle(slate)
+                }
+                Spacer()
+                Text(elapsed(game.duration)).font(.headline.monospacedDigit()).foregroundStyle(primaryBlue)
+                Image(systemName:"chevron.right").font(.caption.bold()).foregroundStyle(slate)
+            }
+            if let name = courts[game.id], !name.isEmpty { Label(name,systemImage:"mappin.and.ellipse").font(.subheadline).foregroundStyle(slate) }
+            Divider()
+            HStack(spacing:4) {
+                stat("千卡",number(game.energy))
+                stat("挥拍",stats?.swings.map(String.init) ?? "—")
+                stat("杀球",stats?.swings == nil ? "—" : String(stats?.smash ?? 0))
+                stat("拍速峰值",number(stats?.fastest)+" km/h")
             }
         }.courtPanel()
     }
-    private func monthValue(_ label:String,_ value:String)->some View {
+    private func stat(_ title:String,_ value:String)->some View {
         VStack(spacing:4) {
-            Text(value).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
-            Text(label).font(.caption).opacity(0.85)
+            Text(value).font(.subheadline.bold().monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+            Text(title).font(.caption).foregroundStyle(slate)
         }.frame(maxWidth:.infinity)
-    }
-    @State private var sessions = [UUID:CourtStats]()
-    @State private var query = ""
-    @State private var courts = [UUID:String]()
-    @State private var games = [Game]()
-    @State private var error = ""
-    @State private var loading = false
-    @State private var refreshID = UUID()
-    @Environment(\.scenePhase) private var phase
-    #if os(macOS)
-    @State private var since: Date?
-    func simulate(_ on: Bool) {
-        if on { since = Date() }
-        else if let start = since {
-            let length = max(1,Date().timeIntervalSince(start)*60)
-            add(length)
-            since = nil
-        }
-    }
-    func add(_ length: Double) {
-        let now = Date()
-        let game = Game(id:UUID(),start:now.addingTimeInterval(-length),end:now,duration:length,energy:length/11.25)
-        sessions[game.id] = CourtStats.single(Demo.report(game.start,game.end,[game]).total,motion:true)
-        games.insert(game,at:0)
-        day = nil
-    }
-    #else
-    func refresh() async {
-        if let now = calendar.dateInterval(of:.month,for:Date())?.start, now != currentMonth {
-            if month == currentMonth && day == nil { month = now }
-            currentMonth = now
-        }
-        let token = UUID()
-        refreshID = token
-        loading = true
-        defer { if refreshID == token { loading = false } }
-        do {
-            let summary = try await LocalSummary.load(Date())
-            guard token == refreshID else { return }
-            games = summary.games
-            sessions = summary.sessions
-            courts = Dictionary(uniqueKeysWithValues:games.map { ($0.id,Archive.court($0.id)) })
-            error = ""
-        } catch { if refreshID == token { self.error = error.localizedDescription } }
-    }
-    #endif
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment:.leading,spacing:16) {
-                    HStack {
-                        ClubHeader(title:"训练汇总")
-                        if !calendar.isDate(month,equalTo:Date(),toGranularity:.month) {
-                            Button("本月") {
-                                month = calendar.dateInterval(of:.month,for:Date())!.start
-                                day = nil
-                                query = ""
-                            }
-                        }
-                        Spacer()
-                        #if os(iOS)
-                        if loading { ProgressView() }
-                        else { Button("刷新",systemImage:"arrow.clockwise"){ Task { await refresh() } }.labelStyle(.iconOnly).foregroundStyle(primaryBlue).frame(width:44,height:44).background(.white,in:Circle()) }
-                        #endif
-                    }
-                    #if os(macOS)
-                    VStack(alignment:.leading,spacing:12) {
-                        Toggle("模拟手表开关",isOn:Binding(get:{since != nil},set:simulate)).toggleStyle(.switch).font(.headline)
-                        if let since {
-                            TimelineView(.periodic(from:since,by:1)) { context in
-                                Text(elapsed(max(0,context.date.timeIntervalSince(since))*60)).font(.title.monospacedDigit())
-                            }
-                        }
-                        Text("仅演示 · 1 秒模拟 1 分钟，关闭后生成一场，退出后清空。").font(.callout)
-                        Button("生成 3 小时 9 分钟示例"){ add(11340) }.disabled(since != nil).buttonStyle(.borderedProminent)
-                    }.courtPanel()
-                    #endif
-                    if !error.isEmpty { Text(error).foregroundStyle(coral) }
-                    calendarCard
-                    let results = filtered
-                    HStack {
-                        Text(!query.isEmpty ? "全部搜索结果" : day?.formatted(.dateTime.month().day()) ?? "当月记录").font(.headline)
-                        Text("\(results.count) 场").font(.subheadline).foregroundStyle(slate)
-                        Spacer()
-                        if let day,query.isEmpty {
-                            NavigationLink("当天统计") { TrainingSummary(games:games,date:day) }
-                            Button("整月") { self.day = nil }
-                        }
-                    }
-                    if !games.isEmpty {
-                        TextField("跨月搜索场地或日期",text:$query).textFieldStyle(.roundedBorder)
-                    }
-                    if results.isEmpty && !loading {
-                        Text(!query.isEmpty ? "没有匹配的训练记录" : "本月暂无训练。手表结束并保存后，记录会同步到这里。")
-                            .font(.subheadline).foregroundStyle(slate).courtPanel()
-                    }
-                    LazyVStack(spacing:12) {
-                        ForEach(results) { game in
-                            NavigationLink {
-                                Details(game:game)
-                            } label: {
-                                VStack(alignment:.leading,spacing:12) {
-                                    HStack {
-                                        Text(game.start.formatted(date:.abbreviated,time:.shortened)).font(.headline)
-                                        Spacer()
-                                        Image(systemName:"chevron.right")
-                                    }
-                                    if let name = courts[game.id], !name.isEmpty { Text(name).foregroundStyle(primaryBlue) }
-                                    HStack {
-                                        Text(elapsed(game.duration)).font(.title2.bold().monospacedDigit()).foregroundStyle(primaryBlue)
-                                        Spacer()
-                                        Text(number(game.energy)+" 千卡")
-                                    }
-                                    if let stats = sessions[game.id] {
-                                        HStack(spacing:12) {
-                                            Label(stats.swings.map(String.init) ?? "—",systemImage:"tennis.racket")
-                                                .accessibilityLabel("挥拍 \(stats.swings.map(String.init) ?? "无数据") 次")
-                                            Label(stats.swings == nil ? "—" : String(stats.smash),systemImage:"figure.badminton")
-                                                .foregroundStyle(coral)
-                                                .accessibilityLabel("杀球 \(stats.swings == nil ? "无数据" : String(stats.smash)) 次")
-                                            Spacer(minLength:0)
-                                            Text(number(stats.fastest)+" km/h")
-                                        }.font(.subheadline.monospacedDigit())
-                                        Text("挥拍 · 杀球 · 最大拍速（估算）").font(.caption).foregroundStyle(.secondary)
-                                    }
-
-                                }.courtPanel()
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                }.padding(20)
-            }.background(courtWash.ignoresSafeArea())
-            #if os(iOS)
-            .task { await refresh() }
-            .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in Task { await refresh() } }
-            .onReceive(NotificationCenter.default.publisher(for:Transfer.changed)) { note in
-                if let message = note.object as? String { error = message }
-                else { Task { await refresh() } }
-            }
-            .onChange(of:phase) { if phase == .active { Task { await refresh() } } }
-            #endif
-        }
     }
 }
 
