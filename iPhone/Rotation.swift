@@ -801,6 +801,13 @@ private struct DrawDetails: View {
                 Text("第 \(i+1) 局").font(.headline)
                 Text("·  \(m.court) 号场  \(m.phase)").font(.subheadline).foregroundStyle(slate)
                 Spacer()
+                #if os(iOS)
+                NavigationLink {
+                    VideoHome(match:MatchRef(event:event.id,index:i))
+                } label: {
+                    Image(systemName:"video.fill").foregroundStyle(primaryBlue).frame(width:36,height:36)
+                }.accessibilityLabel("第 \(i+1) 局视频")
+                #endif
                 Text(m.done ? "已结束" : m.playing ? "进行中" : available ? "可开赛" : "等待")
                     .font(.caption.bold()).foregroundStyle(stateColor).padding(.horizontal,9).padding(.vertical,5)
                     .background(stateColor.opacity(0.1),in:Capsule())

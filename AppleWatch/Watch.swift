@@ -1,5 +1,39 @@
 import SwiftUI
 import HealthKit
+import WatchConnectivity
+
+@MainActor final class WatchCamera:ObservableObject {
+    static let shared = WatchCamera()
+    @Published var state = "closed"
+    @Published var waiting = false
+    private var version = ""
+    private var ticket = UUID()
+    func request(_ action:String = "status") {
+        let session = WCSession.default
+        let id = UUID()
+        ticket = id
+        guard session.activationState == .activated, session.isReachable else {
+            waiting = false
+            state = "closed"
+            return
+        }
+        if action != "status" { waiting = true }
+        session.sendMessage(["action":action,"revision":version],replyHandler:{ response in
+            Task { @MainActor in
+                guard self.ticket == id else { return }
+                self.state = response["camera"] as? String ?? "closed"
+                self.version = response["revision"] as? String ?? ""
+                self.waiting = false
+            }
+        },errorHandler:{ _ in
+            Task { @MainActor in
+                guard self.ticket == id else { return }
+                self.waiting = false
+                self.state = "closed"
+            }
+        })
+    }
+}
 
 final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDelegate {
     private let health = Health()
@@ -201,6 +235,7 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
 @main struct RallyWatch: App {
     init() { Transfer.shared.connect() }
     @StateObject private var recorder = Recorder()
+    @ObservedObject private var camera = WatchCamera.shared
     @State private var page = 0
     @Environment(\.scenePhase) private var phase
     var body: some Scene {
@@ -221,15 +256,31 @@ final class Recorder: NSObject, ObservableObject, HKWorkoutSessionDelegate, HKLi
                 }
             }
             .onChange(of:recorder.start) { page = 0 }
-            .onChange(of:phase) { if phase == .active && recorder.start == nil { Transfer.shared.send() } }
+            .onAppear { camera.request() }
+            .onChange(of:phase) {
+                if phase == .active {
+                    camera.request()
+                    if recorder.start == nil { Transfer.shared.send() }
+                }
+            }
         }
     }
     private func controls(active: Bool) -> some View {
         VStack(spacing:6) {
-            Image("logo-jifeng").resizable().scaledToFit()
-                .frame(width:35,height:39).padding(4)
-                .background(.white,in:RoundedRectangle(cornerRadius:12))
-                .accessibilityLabel("疾风")
+            if camera.state != "closed" && camera.state != "loading" {
+                let rolling = camera.state == "recording"
+                Button { camera.request(rolling ? "pause" : "record") } label: {
+                    Label(rolling ? "暂停录像" : camera.state == "saving" ? "保存中" : "开始录像",
+                          systemImage:rolling ? "pause.fill" : "video.fill")
+                        .font(.system(size:14,weight:.semibold)).foregroundStyle(.white)
+                }.tint(rolling ? .red : RallyPalette.blue)
+                    .disabled(camera.waiting || !["ready","recording"].contains(camera.state))
+            } else {
+                Image("logo-jifeng").resizable().scaledToFit()
+                    .frame(width:35,height:39).padding(4)
+                    .background(.white,in:RoundedRectangle(cornerRadius:12))
+                    .accessibilityLabel("疾风")
+            }
             HStack(spacing:16) {
                 if recorder.retry {
                     action("arrow.clockwise",label:"重试保存",color:.orange) { recorder.persist() }

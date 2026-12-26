@@ -29,13 +29,20 @@ func clock(_ d: Date) -> String { d.formatted(.dateTime.hour(.twoDigits(amPM:.om
 }
 
 struct PhoneTabs: View {
+    #if targetEnvironment(simulator)
+    @State private var selection = ProcessInfo.processInfo.arguments.contains("-videoPreview") ? 3 : 0
+    #else
     @State private var selection = 0
+    #endif
     var body: some View {
         TabView(selection:$selection) {
             History(openRecords:{ selection = 1 }).tag(0).tabItem { Label("今日",systemImage:"chart.bar.fill") }
             History(history:true).tag(1).tabItem { Label("记录",systemImage:"list.bullet.rectangle") }
             RotationHome().tag(2).tabItem { Label("轮转",systemImage:"arrow.triangle.2.circlepath") }
-            BackupView().tag(3).tabItem { Label("导入导出",systemImage:"square.and.arrow.up.on.square") }
+            #if os(iOS)
+            VideoHome().tag(3).tabItem { Label("视频",systemImage:"video.fill") }
+            #endif
+            BackupView().tag(4).tabItem { Label("导入导出",systemImage:"square.and.arrow.up.on.square") }
         }
     }
 }
@@ -226,6 +233,9 @@ struct Details: View {
                     }
                     Dashboard(stats:stats,showGoal:false)
                     Timeline(report:report,part:part)
+                    #if os(iOS)
+                    GameClips(game:game)
+                    #endif
                 } else if error.isEmpty { ProgressView() } else { Text(error) }
             }.padding(20)
         }.background(courtWash.ignoresSafeArea()).navigationTitle("单场分析").compactTitle()

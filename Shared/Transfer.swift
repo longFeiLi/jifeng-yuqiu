@@ -11,15 +11,24 @@ final class Transfer: NSObject, WCSessionDelegate {
     }
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         #if os(watchOS)
-        if activationState == .activated { send() }
+        if activationState == .activated { send(); refreshCamera() }
         #endif
     }
     #if os(watchOS)
+    func session(_ session:WCSession,didReceiveMessage message:[String:Any]) {
+        if message["cameraChanged"] as? Bool == true { refreshCamera() }
+    }
+    private func refreshCamera() {
+        Task { @MainActor in WatchCamera.shared.request() }
+    }
+    func session(_ session:WCSession,didReceiveApplicationContext applicationContext:[String:Any]) {
+        refreshCamera()
+    }
     private func status(_ text: String) {
         DispatchQueue.main.async { NotificationCenter.default.post(name:Self.changed,object:text) }
     }
     func sessionReachabilityDidChange(_ session: WCSession) {
-        if session.isReachable { send() }
+        if session.isReachable { send() }; refreshCamera()
     }
     func sessionCompanionAppInstalledDidChange(_ session: WCSession) { send() }
     func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
@@ -58,6 +67,15 @@ final class Transfer: NSObject, WCSessionDelegate {
         }
     }
     #else
+    func session(_ session:WCSession,didReceiveMessage message:[String:Any],replyHandler:@escaping ([String:Any])->Void) {
+        DispatchQueue.main.async {
+            let camera = MatchCamera.shared
+            if let action = message["action"] as? String,let version = message["revision"] as? String {
+                camera.command(action,version:version)
+            }
+            replyHandler(camera.status)
+        }
+    }
     func sessionDidBecomeInactive(_ session: WCSession) {}
     func sessionDidDeactivate(_ session: WCSession) { session.activate() }
     func session(_ session: WCSession, didReceive file: WCSessionFile) {
