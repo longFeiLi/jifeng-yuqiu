@@ -2,6 +2,8 @@
 import SwiftUI
 import AVFoundation
 import AVKit
+import PhotosUI
+import CoreTransferable
 import UniformTypeIdentifiers
 import WatchConnectivity
 
@@ -17,6 +19,33 @@ struct Clip: Identifiable {
     let start, end: Date
     let match: MatchRef?
 
+    var hasCaptureTime:Bool { !id.hasPrefix("U-") }
+    static func importMovie(_ source:URL,temporary:Bool,match:MatchRef?) async throws -> Clip {
+        let ext = source.pathExtension.lowercased()
+        let asset = AVURLAsset(url:source)
+        guard ["mov","mp4","m4v"].contains(ext),try await asset.load(.isPlayable),
+              try await !asset.loadTracks(withMediaType:.video).isEmpty else { throw CocoaError(.fileReadUnsupportedScheme) }
+        let duration = try await asset.load(.duration).seconds
+        guard duration.isFinite,duration > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        var captured:Date?
+        if let item = try? await asset.load(.creationDate) {
+            captured = try? await item.load(.dateValue)
+        }
+        let start = captured ?? Date()
+        let key = (captured == nil ? "U-" : "I-")+UUID().uuidString+"-"+String(duration)
+        let name = "\(Int64(start.timeIntervalSince1970*1000))_\(key)" + (match.map { "_"+$0.key } ?? "")
+        let target = try folder().appendingPathComponent(name).appendingPathExtension(ext)
+        let temp = target.appendingPathExtension("importing")
+        defer { try? FileManager.default.removeItem(at:temp) }
+        if temporary { try FileManager.default.moveItem(at:source,to:temp) }
+        else { try FileManager.default.copyItem(at:source,to:temp) }
+        try FileManager.default.moveItem(at:temp,to:target)
+        guard let result = Clip(target) else {
+            try? FileManager.default.removeItem(at:target)
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return result
+    }
     static func folder() throws -> URL {
         let url = URL.applicationSupportDirectory.appendingPathComponent("MatchVideos",isDirectory:true)
         try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)
@@ -28,13 +57,15 @@ struct Clip: Identifiable {
     }
     init?(_ url:URL) {
         let parts = url.deletingPathExtension().lastPathComponent.components(separatedBy:"_")
-        guard !url.lastPathComponent.hasSuffix(".pending.mov"),url.pathExtension == "mov", parts.count >= 2, let ms = Double(parts[0]),
+        guard !url.lastPathComponent.hasSuffix(".pending.mov"),["mov","mp4","m4v"].contains(url.pathExtension), parts.count >= 2, let ms = Double(parts[0]),
               let values = try? url.resourceValues(forKeys:[.contentModificationDateKey,.fileSizeKey]),
               (values.fileSize ?? 0)>0 else { return nil }
         id = parts[1]
         self.url = url
         start = Date(timeIntervalSince1970:ms/1000)
-        end = values.contentModificationDate ?? start
+        if (id.hasPrefix("I-") || id.hasPrefix("U-")),let duration = Double(id.split(separator:"-").last ?? "") {
+            end = start.addingTimeInterval(duration)
+        } else { end = values.contentModificationDate ?? start }
         if parts.count == 4, let event = UUID(uuidString:parts[2]),let i = Int(parts[3]) {
             match = MatchRef(event:event,index:i)
         } else { match = nil }
@@ -54,7 +85,7 @@ struct Clip: Identifiable {
     func attach(_ clip:Clip,to match:MatchRef) {
         let stem = clip.url.deletingPathExtension().lastPathComponent
         do {
-            try FileManager.default.moveItem(at:clip.url,to:clip.url.deletingLastPathComponent().appendingPathComponent(stem+"_"+match.key+".mov"))
+            try FileManager.default.moveItem(at:clip.url,to:clip.url.deletingLastPathComponent().appendingPathComponent(stem+"_"+match.key+"."+clip.url.pathExtension))
             reload()
         } catch { self.error = error.localizedDescription }
     }
@@ -313,6 +344,82 @@ private struct CameraScreen:View {
     }
 }
 
+private struct PickedMovie:Transferable {
+    let url:URL
+    static var transferRepresentation:some TransferRepresentation {
+        FileRepresentation(importedContentType:.movie) { received in
+            let ext = received.file.pathExtension
+            let temp = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
+            try FileManager.default.copyItem(at:received.file,to:temp)
+            return PickedMovie(url:temp)
+        }
+    }
+}
+
+private struct MovieImport:View {
+    let match:MatchRef?
+    @State private var selected:PhotosPickerItem?
+    @State private var files = false
+    @State private var busy = false
+    @State private var error = ""
+    @State private var review:Clip?
+    var body:some View {
+        VStack(alignment:.leading,spacing:12) {
+            Label("选择视频复盘",systemImage:"figure.badminton").font(.headline)
+            Text("仅在本机分析，保留一份副本。云端视频需先下载。").font(.caption).foregroundStyle(slate)
+            HStack {
+                PhotosPicker(selection:$selected,matching:.videos,preferredItemEncoding:.current) {
+                    Label("相册",systemImage:"photo.on.rectangle").frame(maxWidth:.infinity)
+                }
+                Button { files = true } label: {
+                    Label("文件",systemImage:"folder").frame(maxWidth:.infinity)
+                }
+            }.buttonStyle(.bordered).disabled(busy)
+            if busy { ProgressView("正在导入视频…") }
+            if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
+        }.courtPanel()
+        .onChange(of:selected) {
+            guard let item = selected else { return }
+            Task {
+                busy = true
+                defer { busy = false; selected = nil }
+                do {
+                    guard let movie = try await item.loadTransferable(type:PickedMovie.self) else { throw CocoaError(.fileReadCorruptFile) }
+                    defer { try? FileManager.default.removeItem(at:movie.url) }
+                    await receive(movie.url,temporary:true)
+                } catch { self.error = error.localizedDescription }
+            }
+        }
+        .fileImporter(isPresented:$files,allowedContentTypes:[.movie]) { result in
+            switch result {
+            case .failure(let issue): error = issue.localizedDescription
+            case .success(let url):
+                Task {
+                    busy = true
+                    let granted = url.startAccessingSecurityScopedResource()
+                    defer {
+                        busy = false
+                        if granted { url.stopAccessingSecurityScopedResource() }
+                    }
+                    await receive(url,temporary:false)
+                }
+            }
+        }
+        .sheet(item:$review) { ClipReview(clip:$0) }
+    }
+    private func receive(_ url:URL,temporary:Bool) async {
+        error = ""
+        do {
+            let destination = match
+            let clip = try await Task.detached(priority:.userInitiated) {
+                try await Clip.importMovie(url,temporary:temporary,match:destination)
+            }.value
+            VideoLibrary.shared.reload()
+            review = clip
+        } catch { self.error = "导入失败，请选择可播放的 MOV、MP4 或 M4V。"+error.localizedDescription }
+    }
+}
+
 struct VideoHome:View {
     var match:MatchRef? = nil
     @ObservedObject private var library = VideoLibrary.shared
@@ -338,6 +445,7 @@ struct VideoHome:View {
                             .frame(maxWidth:.infinity).padding(.vertical,13).background(.white,in:Capsule())
                     }
                 }.foregroundStyle(.white).padding(20).background(drawAction,in:RoundedRectangle(cornerRadius:22))
+                MovieImport(match:match)
                 if let match {
                     Button("添加已录片段",systemImage:"plus.circle") { choosing = true }
                         .sheet(isPresented:$choosing) {
@@ -375,7 +483,7 @@ struct GameClips:View {
     let game:Game
     @ObservedObject private var library = VideoLibrary.shared
     var body:some View {
-        let clips = library.clips.filter { $0.start <= game.end && $0.end >= game.start }
+        let clips = library.clips.filter { $0.hasCaptureTime && $0.start <= game.end && $0.end >= game.start }
         VStack(alignment:.leading,spacing:10) {
             if !clips.isEmpty {
                 Text("本场视频 · \(clips.count) 段").font(.headline)
@@ -401,7 +509,7 @@ private struct ClipRow:View {
                         Image(systemName:"play.circle.fill").foregroundStyle(.white).font(.title2).shadow(radius:3)
                     }.frame(width:82,height:60).clipShape(RoundedRectangle(cornerRadius:10))
                     VStack(alignment:.leading,spacing:5) {
-                        Text(clip.start.formatted(.dateTime.month().day().hour().minute().second())).font(.subheadline.bold())
+                        Text(clip.hasCaptureTime ? clip.start.formatted(.dateTime.month().day().hour().minute().second()) : "导入视频 · 时间未知").font(.subheadline.bold())
                         Text((clip.match.map { "第 \($0.index+1) 局 · " } ?? "")+duration).font(.caption.monospacedDigit()).foregroundStyle(slate)
                     }
                 }
@@ -433,7 +541,8 @@ struct VideoExports:View {
     var body:some View {
         ScrollView {
             LazyVStack(alignment:.leading,spacing:14) {
-                Text("点视频查看同步数据并导出 CSV。点右侧菜单分享原视频。明细包含心率，请谨慎分享。")
+                MovieImport(match:nil)
+                Text("点视频查看动作建议、半速回放和逐拍数据。点右侧菜单分享原视频。明细包含心率，请谨慎分享。")
                     .font(.subheadline).foregroundStyle(slate)
                 if library.clips.isEmpty {
                     ContentUnavailableView("暂无本机视频",systemImage:"film")
@@ -573,12 +682,134 @@ private struct ClipReview:View {
         if saved.manual == nil { saved.manual = saved.delay != 0 }
         _notes = State(initialValue:saved)
     }
+    @State private var far = false
+    @State private var windows = [StrokeWindow]()
+    @State private var examined = 0
+    @State private var failed = 0
+    @State private var sourceTimes = [Double]()
+    @State private var slowEnd:Double?
+    private struct ReviewKey:Equatable {
+        let times:[Double]
+        let far:Bool
+    }
+    private func reviewFrames() async {
+        let times = sourceTimes
+        let side = far
+        windows = []
+        examined = 0
+        failed = 0
+        guard !times.isEmpty else { return }
+        let generator = AVAssetImageGenerator(asset:AVURLAsset(url:clip.url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width:864,height:864)
+        generator.requestedTimeToleranceBefore = CMTime(seconds:0.04,preferredTimescale:600)
+        generator.requestedTimeToleranceAfter = generator.requestedTimeToleranceBefore
+        for t in times {
+            guard !Task.isCancelled else { return }
+            do {
+                let sample = try await PoseReader.window(generator,time:t,far:side)
+                guard !Task.isCancelled else { return }
+                if let sample { windows.append(sample) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed += 1
+            }
+            examined += 1
+        }
+    }
+    private func replay(_ time:Double) {
+        player.pause()
+        slowEnd = time+0.95
+        player.seek(to:CMTime(seconds:max(0,time-0.8),preferredTimescale:600),
+                    toleranceBefore:.zero,toleranceAfter:.zero)
+        player.playImmediately(atRate:0.5)
+    }
+    private func example(_ tip:TechniqueTip)->some View {
+        let color = tip.positive ? Color.teal : Color.orange
+        let sample = tip.example
+        return VStack(alignment:.leading,spacing:7) {
+            Divider()
+            Label(tip.positive ? "值得保持" : "下次试试",systemImage:tip.positive ? "checkmark.circle.fill" : "lightbulb.fill")
+                .font(.caption.bold()).foregroundStyle(color)
+            Text(tip.title).font(.subheadline.bold())
+            Text(tip.detail).font(.subheadline).foregroundStyle(slate).fixedSize(horizontal:false,vertical:true)
+            Button {
+                replay(sample.time)
+            } label: {
+                HStack(spacing:10) {
+                    if let image = sample.preview {
+                        let w = CGFloat(image.width),h = CGFloat(image.height)
+                        Image(decorative:image,scale:1).resizable().scaledToFit()
+                            .frame(width:min(104,76*w/h),height:min(76,104*h/w))
+                            .clipShape(RoundedRectangle(cornerRadius:7))
+                            .overlay {
+                                GeometryReader { geo in
+                                    Circle().fill(Color.yellow).frame(width:9,height:9)
+                                        .overlay(Circle().stroke(.black,lineWidth:1))
+                                        .position(x:geo.size.width*sample.marker.x/w,y:geo.size.height*(1-sample.marker.y/h))
+                                }
+                            }
+                    }
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(timestamp(sample.time)).font(.subheadline.bold().monospacedDigit())
+                        Label("半速回看",systemImage:"play.circle.fill").font(.caption)
+                    }
+                }
+            }.foregroundStyle(primaryBlue)
+        }
+    }
+    private var coaching:some View {
+        VStack(alignment:.leading,spacing:12) {
+            Label("动作复盘",systemImage:"figure.badminton").font(.headline).foregroundStyle(primaryBlue)
+            Picker("画面中的球员",selection:$far) {
+                Text("近端 · 右手").tag(false)
+                Text("远端 · 右手").tag(true)
+            }.pickerStyle(.segmented)
+            if !scanning && track?.shots.isEmpty == true && (sounds ?? []).isEmpty && length >= 1.2 {
+                Text("没有挥拍时间或击球声。暂停在举拍最高点，可分析这一拍。").font(.caption).foregroundStyle(slate)
+                Button("分析当前画面前后",systemImage:"scope") {
+                    player.pause()
+                    sourceTimes = [min(length-0.66,max(0.5,position))]
+                }
+            }
+            if !clip.hasCaptureTime {
+                Text("没有拍摄时间，仅分析画面和声音，未关联手表。").font(.caption).foregroundStyle(slate)
+            }
+            if scanning {
+                Text("正在定位挥拍时刻…").font(.caption)
+            } else if sourceTimes.isEmpty {
+                Text("未自动定位到可分析的挥拍。")
+                    .font(.subheadline).foregroundStyle(slate)
+            } else if examined < sourceTimes.count {
+                ProgressView(value:Double(examined),total:Double(sourceTimes.count))
+                Text("正在分析举拍和还原 · \(examined)/\(sourceTimes.count)").font(.caption)
+            } else {
+                let tips = TechniqueTip.summarize(windows)
+                Text("抽查 \(examined) 个时刻 · 可比较的上手动作 \(windows.count) 拍").font(.subheadline.bold())
+                if failed == examined {
+                    Text("无法读取动作画面，请检查视频是否能正常播放。")
+                } else if windows.isEmpty {
+                    Text("没有看清完整的上手动作。请核对近端或远端，尽量让肩、腰和持拍手全程入镜。")
+                } else if tips.isEmpty {
+                    Text("这些片段的举拍和还原差异不明显，暂时没有把握给出改动建议。")
+                } else {
+                    Text("请先确认黄点标的是你。按画面大小区分球员，双打或换边可能选错。")
+                        .font(.caption).foregroundStyle(slate)
+                    ForEach(tips) { tip in example(tip) }
+                }
+                Text("仅按画面中右手相对肩、腰的高度估算，不判断球路或得分。").font(.caption).foregroundStyle(slate)
+            }
+        }.courtPanel()
+    }
     private func update() {
         track = ClipTimeline(start:clip.start,length:length,delay:notes.delay,reports:reports)
         if let track, let sounds {
             let result = ImpactMatch(wrist:track.shots.map { track.seconds($0.time) },sounds:sounds)
             comparison = result
             matchedIDs = Set(result.paired.keys.map { track.shots[$0].id })
+        }
+        if !scanning,let track {
+            sourceTimes = PoseReader.candidates(track:track,sounds:sounds,match:comparison)
         }
         if let data = try? JSONEncoder().encode(notes) { UserDefaults.standard.set(data,forKey:"review."+clip.id) }
     }
@@ -588,12 +819,13 @@ private struct ClipReview:View {
             guard duration.seconds.isFinite,duration.seconds > 0 else { throw CocoaError(.fileReadCorruptFile) }
             length = duration.seconds
             let a = clip.start.addingTimeInterval(-30), b = clip.start.addingTimeInterval(length+30)
-            reports = try await Task.detached {
+            reports = !clip.hasCaptureTime ? [] : try await Task.detached {
                 try Archive.files().compactMap { file -> Report? in
                     let report = try Archive.read(file).report
                     return report.start < b && report.end > a ? report : nil
                 }
             }.value
+            scanning = true
             update()
             await analyze()
         } catch { issue = "无法读取视频或训练数据："+error.localizedDescription }
@@ -603,6 +835,7 @@ private struct ClipReview:View {
         return t.isFinite ? max(0,min(length,t)) : 0
     }
     private func seek(_ t:Double) {
+        slowEnd = nil
         player.pause()
         player.seek(to:CMTime(seconds:t,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero)
     }
@@ -640,6 +873,7 @@ private struct ClipReview:View {
                     LazyVStack(alignment:.leading,spacing:14) {
                         if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
                         if let track {
+                            coaching
                             analysisPanel(track)
                             DisclosureGroup("校时与历史标记") { reviewControls(track) }.font(.subheadline)
                             events(track)
@@ -663,11 +897,30 @@ private struct ClipReview:View {
                           defaultFilename:clip.url.deletingPathExtension().lastPathComponent) {
                 if case .failure(let error) = $0 { issue = error.localizedDescription }
             }
-        }.task { await load() }.onDisappear { player.pause() }
+        }.task { await load() }
+        .task(id:ReviewKey(times:sourceTimes,far:far)) { await reviewFrames() }
+        .task(id:slowEnd) {
+            guard let limit = slowEnd else { return }
+            try? await Task.sleep(for:.milliseconds(300))
+            while !Task.isCancelled {
+                if position >= limit || player.rate != 0.5 {
+                    if player.rate == 0.5 { player.pause() }
+                    slowEnd = nil
+                    break
+                }
+                try? await Task.sleep(for:.milliseconds(60))
+            }
+        }
+        .onDisappear { player.pause() }
     }
     private func analyze() async {
         scanning = true
-        defer { scanning = false }
+        defer {
+            scanning = false
+            if !Task.isCancelled,let track {
+                sourceTimes = PoseReader.candidates(track:track,sounds:sounds,match:comparison)
+            }
+        }
         do {
             let source = clip
             let task = Task.detached(priority:.utility) { try await AudioScan.scan(source) }
@@ -735,7 +988,7 @@ private struct ClipReview:View {
     private func reviewControls(_ track:ClipTimeline)->some View {
         VStack(alignment:.leading,spacing:12) {
             if !track.matched {
-                Text("未匹配到同时段训练。可先同步手表再打开，独立声响无法确定击球人。").foregroundStyle(slate)
+                Text(clip.hasCaptureTime ? "未匹配到同时段训练。可先同步手表再打开，独立声响无法确定击球人。" : "未知拍摄时间，无法与手表对齐。").foregroundStyle(slate)
             } else {
                 Text("心率取附近 10 秒内最近的采样。挥拍和杀球按播放进度累计，空挥也可能计入。").foregroundStyle(slate)
             }

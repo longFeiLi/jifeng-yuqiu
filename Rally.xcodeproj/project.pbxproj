@@ -18,6 +18,7 @@
 		AB000000000000000000001B /* Phone.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000007 /* Phone.swift */; };
 		AF000000000000000000001B /* Rotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF0000000000000000000007 /* Rotation.swift */; };
 		B1000000000000000000001B /* Video.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* Video.swift */; };
+		B2000000000000000000001B /* Technique.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000007 /* Technique.swift */; };
 		AB000000000000000000001F /* RallyWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = AB000000000000000000000C /* RallyWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AC0000000000000000000001 /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000000 /* Dashboard.swift */; };
 		AC0000000000000000000002 /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000000 /* Dashboard.swift */; };
@@ -59,6 +60,7 @@
 		AB0000000000000000000007 /* Phone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Phone.swift; sourceTree = "<group>"; };
 		AF0000000000000000000007 /* Rotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Rotation.swift; sourceTree = "<group>"; };
 		B10000000000000000000007 /* Video.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Video.swift; sourceTree = "<group>"; };
+		B20000000000000000000007 /* Technique.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Technique.swift; sourceTree = "<group>"; };
 		AB0000000000000000000008 /* Watch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Watch.swift; sourceTree = "<group>"; };
 		AB0000000000000000000009 /* Phone.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Phone.plist; sourceTree = "<group>"; };
 		AB000000000000000000000A /* Watch.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Watch.plist; sourceTree = "<group>"; };
@@ -99,6 +101,7 @@
 				AB0000000000000000000007 /* Phone.swift */,
 				AF0000000000000000000007 /* Rotation.swift */,
 				B10000000000000000000007 /* Video.swift */,
+				B20000000000000000000007 /* Technique.swift */,
 				AB0000000000000000000009 /* Phone.plist */,
 				AD0000000000000000000003 /* Charts */,
 				AF0000000000000000000003 /* Rotation */,
@@ -238,6 +241,7 @@
 				AB000000000000000000001B /* Phone.swift in Sources */,
 				AF000000000000000000001B /* Rotation.swift in Sources */,
 				B1000000000000000000001B /* Video.swift in Sources */,
+				B2000000000000000000001B /* Technique.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

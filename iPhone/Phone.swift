@@ -791,7 +791,7 @@ private struct DataCenter: View {
                         NavigationLink {
                             VideoExports()
                         } label: {
-                            backupRow("视频击球分析","对比手表挥拍和击球声，分享视频或逐拍表","waveform")
+                            backupRow("视频击球分析","看举拍、还原和半速回放，对比手表挥拍","waveform")
                         }
                         Divider()
                         TrainingTableExport {
