@@ -19,6 +19,23 @@ import Foundation
             assertionFailure("重名未拦截")
         } catch is DrawError {}
         print("PASS 微信接龙、混双分栏、固定搭档、AB 分组、重名检查")
+        let old = Data(#"{"round":1,"court":"1","left":[0],"right":[1],"stage":"","scores":[1,0]}"#.utf8)
+        let existing = try JSONDecoder().decode(DrawMatch.self,from:old)
+        assert(existing.playing)
+        var live = DrawEvent(title:"场地测试",rules:normal,matches:[existing])
+        let sameCourt = DrawMatch(round:2,court:"1",left:[2],right:[3],stage:"")
+        let samePlayer = DrawMatch(round:2,court:"2",left:[1],right:[3],stage:"")
+        let free = DrawMatch(round:2,court:"2",left:[2],right:[3],stage:"")
+        assert(!live.canStart(sameCourt) && !live.canStart(samePlayer) && live.canStart(free))
+        live.matches[0].finished = true
+        assert(live.canStart(sameCourt) && live.canStart(samePlayer))
+        live.matches[0].finished = false
+        live.matches[0].scores = [0,0]
+        live.matches[0].started = true
+        let saved = try JSONEncoder().encode(live)
+        let restoredGame = try JSONDecoder().decode(DrawEvent.self,from:saved)
+        assert(restoredGame.matches[0].playing)
+        print("PASS 旧比分、球员和场地冲突、完赛释放、开赛状态保存")
         let source = try String(contentsOfFile:"iPhone/Rotation/schedule.js",encoding:.utf8)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = DrawStore(folder:dir)

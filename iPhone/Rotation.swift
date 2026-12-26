@@ -152,6 +152,8 @@ struct DrawMatch: Codable {
     var stage: String
     var scores: [Int]?
     var finished: Bool?
+    var started: Bool?
+    var playing: Bool { !done && (started ?? score.contains(where: { $0 > 0 })) }
     var done: Bool { finished == true }
     var score: [Int] { scores ?? [0,0] }
     var winner: [Int] { score[0] > score[1] ? left : right }
@@ -197,6 +199,13 @@ struct DrawEvent: Codable, Identifiable {
             return $0.played > $1.played
         }
         return ranks
+    }
+    func canStart(_ match:DrawMatch) -> Bool {
+        guard !match.done && !match.playing else { return false }
+        let ids = Set(match.left + match.right)
+        return !matches.contains { other in
+            other.playing && (other.court == match.court || !ids.isDisjoint(with:other.left + other.right))
+        }
     }
     mutating func advance() {
         guard complete, rules.mode == .fixed, rules.fixedTeamScheduleType == "group_knockout" else { return }
@@ -245,21 +254,27 @@ final class DrawStore: ObservableObject {
     }
 }
 
-private let courtTeal = Color(red:0,green:0.44,blue:0.44)
-private let courtWash = LinearGradient(colors:[Color(red:0.82,green:0.95,blue:0.97),Color(red:1,green:0.94,blue:0.94)],startPoint:.top,endPoint:.bottom)
-private let drawAction = LinearGradient(colors:[Color(red:0.14,green:0.08,blue:0.25),.indigo],startPoint:.leading,endPoint:.trailing)
+private let primaryBlue = Color(red:0.145,green:0.388,blue:0.922)
+private let scoreRed = Color(red:1,green:0.255,blue:0.424)
+private let slate = Color(red:0.32,green:0.38,blue:0.46)
+private let courtWash = Color(red:0.957,green:0.969,blue:0.984)
+private let drawAction = LinearGradient(colors:[primaryBlue,Color(red:0.11,green:0.3,blue:0.84)],startPoint:.topLeading,endPoint:.bottomTrailing)
 
+private extension View {
+    func courtPanel() -> some View {
+        padding(15).background(.white,in:RoundedRectangle(cornerRadius:17))
+            .shadow(color:.black.opacity(0.045),radius:6,y:3)
+    }
+    func compactTitle() -> some View {
+        #if os(iOS)
+        navigationBarTitleDisplayMode(.inline)
+        #else
+        self
+        #endif
+    }
+}
 extension DrawMode: Identifiable {
     var id: String { rawValue }
-    var symbol: String {
-        switch self {
-        case .singles: "figure.badminton"
-        case .rotation: "arrow.triangle.2.circlepath"
-        case .fixed: "person.2.fill"
-        case .ab: "arrow.left.arrow.right"
-        case .mixed: "person.2.badge.plus"
-        }
-    }
     var defaultRounds: Int {
         switch self {
         case .singles: 4
@@ -277,77 +292,81 @@ extension DrawMode: Identifiable {
         case .mixed: "男女各 2 人起"
         }
     }
-    var accent: Color {
-        switch self {
-        case .rotation: courtTeal
-        case .singles: .indigo
-        case .fixed: Color(red:0.82,green:0.39,blue:0.08)
-        case .ab: .blue
-        case .mixed: .pink
-        }
-    }
+
 }
 
 private enum RotationRoute: Hashable {
     case history, event(UUID)
 }
 
+private let drawColumns = Array(repeating:GridItem(.flexible(minimum:0),spacing:12),count:2)
+
 private struct RotationTile: View {
     let mode: DrawMode?
     var count = 0
-    private var color: Color { mode?.accent ?? courtTeal }
+
+    @ViewBuilder private var icon: some View {
+        if let mode, mode != .singles {
+            Image("mode-"+String(mode.rawValue.split(separator:"_")[0])).resizable()
+        } else {
+            Image(systemName:mode == nil ? "clock.arrow.circlepath" : "figure.badminton")
+                .font(.title2.bold()).foregroundStyle(.white)
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                .background((mode == nil ? slate : Color.orange).gradient,in:RoundedRectangle(cornerRadius:12))
+        }
+    }
     var body: some View {
-        Color.clear.aspectRatio(1,contentMode:.fit)
-            .overlay {
-                VStack(alignment:.leading,spacing:6) {
-                    HStack(alignment:.top) {
-                        Image(systemName:mode?.symbol ?? "clock.arrow.circlepath")
-                            .font(.system(size:25,weight:.semibold))
-                            .foregroundStyle(color)
-                            .frame(width:48,height:48)
-                            .background(color.opacity(0.12),in:RoundedRectangle(cornerRadius:16))
-                        Spacer()
-                        Image(systemName:"arrow.up.right").font(.subheadline.bold())
-                            .foregroundStyle(color.opacity(0.8))
-                    }
-                    Spacer(minLength:0)
-                    Text(mode?.label ?? "我的球局").font(.title3.bold())
-                        .lineLimit(1).minimumScaleFactor(0.72)
-                    Text(mode?.summary ?? "已保存 \(count) 场球局")
-                        .font(.subheadline).foregroundStyle(Color(red:0.28,green:0.36,blue:0.43))
-                        .lineLimit(2).minimumScaleFactor(0.8)
-                }.padding(16)
-            }
-            .background(LinearGradient(colors:[.white,color.opacity(0.065)],startPoint:.topLeading,endPoint:.bottomTrailing))
-            .background(.white)
-            .clipShape(RoundedRectangle(cornerRadius:24))
-            .overlay { RoundedRectangle(cornerRadius:24).strokeBorder(.white,lineWidth:1.5) }
-            .shadow(color:color.opacity(0.07),radius:9,y:5)
-            .contentShape(Rectangle())
-            .accessibilityElement(children:.combine)
+        Color.clear.aspectRatio(1,contentMode:.fit).overlay {
+            VStack(alignment:.leading,spacing:4) {
+                icon.frame(width:40,height:40)
+                Spacer(minLength:0)
+                Text(mode?.label ?? "我的球局").font(.headline.bold())
+                Text(mode?.summary ?? "已保存 \(count) 场").font(.footnote).foregroundStyle(slate)
+                HStack {
+                    Text(mode == nil ? "查看记录" : "创建")
+                    Spacer()
+                    Image(systemName:"arrow.right")
+                }.font(.footnote.bold()).foregroundStyle(primaryBlue)
+            }.lineLimit(1).minimumScaleFactor(0.7).courtPanel()
+        }.contentShape(Rectangle()).accessibilityElement(children:.combine)
     }
 }
-
 struct RotationHome: View {
     @StateObject private var store = DrawStore()
     @State private var path = [RotationRoute]()
     @State private var creating: DrawMode?
     @State private var removing: DrawEvent?
-    @Environment(\.dynamicTypeSize) private var typeSize
+
 
     var body: some View {
         NavigationStack(path:$path) {
             ScrollView {
-                VStack(alignment:.leading,spacing:20) {
-                    HStack {
-                        Text("轮转").font(.largeTitle.bold())
-                        Spacer()
-                        Label("RALLY",systemImage:"figure.badminton")
-                            .font(.headline).foregroundStyle(courtTeal)
+                VStack(alignment:.leading,spacing:12) {
+                    HStack(spacing:14) {
+                        Image("logo-jifeng").resizable().scaledToFit().frame(width:42,height:46).accessibilityHidden(true)
+                        VStack(alignment:.leading,spacing:5) {
+                            Text("疾风俱乐部 · 羽球轮转").font(.caption.bold()).foregroundStyle(primaryBlue)
+                            Text("迎风上场，痛快打一局").font(.title3.bold())
+                        }
                     }
-                    Text("选择模式，新建球局").font(.subheadline.weight(.medium)).foregroundStyle(courtTeal)
-                        .padding(.top,-12)
-                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:14),count:typeSize.isAccessibilitySize ? 1 : 2),spacing:14) {
+                    if let current = store.events.first(where:{ !$0.complete }) {
+                        NavigationLink(value:RotationRoute.event(current.id)) {
+                            HStack {
+                                Circle().fill(.green).frame(width:8,height:8)
+                                Text("正在进行").font(.caption.bold()).foregroundStyle(.green)
+                                Text(current.title).font(.subheadline.bold()).lineLimit(1)
+                                Spacer()
+                                Text("进入计分").font(.footnote.bold()).foregroundStyle(primaryBlue)
+                                Image(systemName:"chevron.right").font(.caption)
+                            }.courtPanel()
+                        }.buttonStyle(.plain)
+                    }
+                    HStack {
+                        Text("创建球局").font(.title2.bold())
+                        Spacer()
+                        Text("选择赛制").font(.subheadline).foregroundStyle(slate)
+                    }
+                    LazyVGrid(columns:drawColumns,spacing:14) {
                         ForEach(DrawMode.allCases,id:\.self) { mode in
                             Button { creating = mode } label: {
                                 RotationTile(mode:mode)
@@ -357,7 +376,7 @@ struct RotationHome: View {
                             RotationTile(mode:nil,count:store.events.count)
                         }.buttonStyle(.plain)
                     }
-                }.padding(20).frame(maxWidth:560)
+                }.padding(.horizontal,22).padding(.vertical,8).frame(maxWidth:560)
             }.background(courtWash.ignoresSafeArea())
             .navigationDestination(for:RotationRoute.self) { route in
                 switch route {
@@ -371,7 +390,7 @@ struct RotationHome: View {
                             Text("球局仅保存在本机，不参与训练记录的导入导出。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }.padding(20)
-                    }.background(courtWash.ignoresSafeArea()).navigationTitle("我的球局")
+                    }.background(courtWash.ignoresSafeArea()).navigationTitle("我的球局").tint(primaryBlue)
                 case .event(let id):
                     if let event = store.events.first(where:{$0.id == id}) {
                         DrawDetails(store:store,original:event)
@@ -411,7 +430,7 @@ struct RotationHome: View {
             Button(role:.destructive) { removing = event } label: {
                 Image(systemName:"trash").frame(width:44,height:44)
             }.accessibilityLabel("删除\(event.title)")
-        }.padding(16).background(.white.opacity(0.92),in:RoundedRectangle(cornerRadius:18))
+        }.courtPanel()
     }
 
 }
@@ -470,12 +489,12 @@ private struct DrawSetup: View {
                         HStack {
                             Label("接龙名单",systemImage:"person.2.fill").font(.headline)
                             Spacer()
-                            Text(summary).font(.subheadline.bold()).foregroundStyle(courtTeal)
+                            Text(summary).font(.subheadline.bold()).foregroundStyle(primaryBlue)
                         }
                         HStack {
                             PasteButton(payloadType:String.self) { values in
                                 paste(values.joined(separator:"\n"))
-                            }.tint(courtTeal).controlSize(.large)
+                            }.tint(primaryBlue).controlSize(.large)
                             Text(split ? "完整接龙并分栏" : "完整接龙").font(.subheadline)
                             Spacer()
                             if let previous {
@@ -491,7 +510,7 @@ private struct DrawSetup: View {
                             names(mode == .ab ? "A 组" : mode == .mixed ? "男生" : mode == .fixed ? "搭档名单" : "参赛名单",$first)
                             if split { names(mode == .ab ? "B 组" : "女生",$second) }
                         }
-                    }.padding(18).background(.white,in:RoundedRectangle(cornerRadius:22))
+                    }.courtPanel()
                     DisclosureGroup("球局设置",isExpanded:$expanded) {
                         VStack(alignment:.leading,spacing:14) {
                             TextField("球局名称（可选）",text:$title).focused($editing)
@@ -516,7 +535,7 @@ private struct DrawSetup: View {
                                 Toggle("优先新对手",isOn:$rules.preferNewOpponent)
                             }
                         }.padding(.top,14)
-                    }.padding(18).background(.white,in:RoundedRectangle(cornerRadius:22))
+                    }.courtPanel()
                 }.padding(.horizontal,18).padding(.vertical,10)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -527,7 +546,7 @@ private struct DrawSetup: View {
                         .background(drawAction,in:RoundedRectangle(cornerRadius:18))
                 }.buttonStyle(.plain).padding(.horizontal,18).padding(.vertical,8)
             }
-            .background(courtWash.ignoresSafeArea()).navigationTitle(mode.label)
+            .background(courtWash.ignoresSafeArea()).navigationTitle(mode.label).compactTitle().tint(primaryBlue)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("取消") { dismiss() } }
                 if editing {
@@ -548,7 +567,7 @@ private struct DrawSetup: View {
             Text(label).font(.subheadline.bold())
             TextEditor(text:binding).focused($editing).frame(height:180)
                 .scrollContentBackground(.hidden).padding(6)
-                .background(courtTeal.opacity(0.055),in:RoundedRectangle(cornerRadius:12))
+                .background(primaryBlue.opacity(0.055),in:RoundedRectangle(cornerRadius:12))
                 .autocorrectionDisabled()
         }
     }
@@ -576,83 +595,324 @@ private struct DrawSetup: View {
     }
 }
 
+private enum MatchFilter:String,CaseIterable {
+    case all = "全部", pending = "未开赛", available = "可开赛", live = "进行中", done = "已结束"
+    func includes(_ m:DrawMatch,in event:DrawEvent) -> Bool {
+        switch self {
+        case .all: true
+        case .pending: !m.playing && !m.done
+        case .available: event.canStart(m)
+        case .live: m.playing
+        case .done: m.done
+        }
+    }
+}
+
+private struct PlayerBadge:View {
+    let player:DrawPlayer
+    var selected = false
+    var body:some View {
+        let female = player.gender == "female"
+        let color = female ? Color.pink : primaryBlue
+        Text(String(player.name.prefix(1))).font(.subheadline.bold())
+            .foregroundStyle(selected ? .white : color).frame(width:32,height:32)
+            .background(selected ? color : color.opacity(0.11),in:Circle())
+            .overlay(alignment:.bottomTrailing) {
+                Text(selected ? "✓" : female ? "♀" : "♂").font(.system(size:10,weight:.bold))
+                    .foregroundStyle(.white).frame(width:14,height:14).background(color,in:Circle()).offset(x:3,y:2)
+            }.accessibilityHidden(true)
+    }
+}
+
 private struct DrawDetails: View {
     @ObservedObject var store:DrawStore
     let original:DrawEvent
     var event:DrawEvent { store.events.first(where:{$0.id == original.id}) ?? original }
-    @State private var filter = 0
+    @State private var tab = 1
+    @State private var filter = MatchFilter.all
+    @State private var selected = Set<Int>()
+    @State private var expanded = false
+    @State private var editing:ScoreTarget?
     @State private var issue:String?
-    var body: some View {
-        VStack {
-            Text("\(event.rules.mode.label) · \(event.rules.players.count) 人 · 已完成 \(event.matches.filter(\.done).count)/\(event.matches.count) 局").font(.callout)
-            Picker("查看",selection:$filter) {
-                Text("全部").tag(0)
-                Text("未完成").tag(1)
-                Text("已完成").tag(2)
-                Text("排名").tag(3)
-            }.pickerStyle(.segmented).padding(.horizontal)
-            List {
-                if filter == 3 {
-                    Section(event.rules.mode == .fixed ? "队伍排行" : "个人排行") {
-                        ForEach(Array(event.standings().enumerated()),id:\.offset) { i,rank in
-                            VStack(alignment:.leading,spacing:5) {
-                                Text("\(i+1)   \(event.name(rank.ids))").font(.headline)
-                                Text("\(rank.played) 场 · \(rank.wins) 胜 · 胜率 \(Int((rank.rate*100).rounded()))% · 净胜 \(rank.net) · 得分 \(rank.points)").font(.caption)
-                            }
-                        }
-                    }
-                } else {
-                    let visible = event.matches.indices.filter { filter == 0 || event.matches[$0].done == (filter == 2) }
-                    if visible.isEmpty { Text("暂无对应场次") }
-                    ForEach(Set(visible.map{event.matches[$0].round}).sorted(),id:\.self) { round in
-                        Section("第 \(round) 轮") {
-                            ForEach(visible.filter{event.matches[$0].round == round},id:\.self) { i in
-                                matchCard(i)
-                            }
-                            let active = Set(event.matches.filter{$0.round == round}.flatMap{$0.left + $0.right})
-                            let rest = event.rules.players.indices.filter{!active.contains($0)}
-                            if !rest.isEmpty { Text("轮空 · "+event.name(rest)).font(.caption).foregroundStyle(.secondary) }
-                        }
-                    }
+    private struct ScoreTarget:Identifiable { let id:Int }
+    private var progress:String { "\(event.matches.filter(\.done).count)/\(event.matches.count)" }
+    var body:some View {
+        VStack(spacing:10) {
+            HStack(spacing:0) {
+                ForEach(0..<3,id:\.self) { index in
+                    Button { tab = index } label: {
+                        VStack(spacing:8) {
+                            Text(["报名信息 \(event.rules.players.count)","对局计分 \(progress)","比赛成绩"][index])
+                                .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                            Capsule().fill(tab == index ? scoreRed : .clear).frame(width:30,height:3)
+                        }.padding(.top,12).frame(maxWidth:.infinity).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(tab == index ? .isSelected : [])
                 }
+            }.background(.white)
+            if tab == 1 { query.padding(.horizontal,12) }
+            ScrollView {
+                LazyVStack(spacing:12) {
+                    if tab == 0 { roster }
+                    else if tab == 2 { ranking }
+                    else {
+                        let visible = event.matches.indices.filter { index in
+                            let match = event.matches[index]
+                            return filter.includes(match,in:event) && (selected.isEmpty || !selected.isDisjoint(with:match.left + match.right))
+                        }
+                        if visible.isEmpty { Text("当前筛选没有对局").foregroundStyle(slate).padding() }
+                        ForEach(visible,id:\.self) { i in matchCard(i) }
+                    }
+                }.padding(.horizontal,12).padding(.bottom,16)
+            }.id(tab)
+        }.background(courtWash.ignoresSafeArea()).navigationTitle(event.title).compactTitle().tint(primaryBlue)
+        .sheet(item:$editing) { target in
+            ScoreEditor(event:event,index:target.id) { scores,finished in
+                try record(target.id,scores,finished)
+                if finished { editing = nil }
+                if finished && filter != .all { filter = .done }
             }
-            .scrollContentBackground(.hidden)
-        }.background(courtWash.ignoresSafeArea()).navigationTitle(event.title)
+        }
         .alert("计分提示",isPresented:Binding(get:{issue != nil},set:{_ in issue = nil})) { Button("确定") {} } message:{Text(issue ?? "")}
     }
-    func matchCard(_ i:Int) -> some View {
-        let m = event.matches[i]
-        let locked = (m.stage.hasPrefix("group_") && event.matches.contains{$0.stage=="semifinal"}) || (m.stage=="semifinal" && event.matches.contains{$0.stage=="final"})
-        return VStack(alignment:.leading,spacing:10) {
+
+    private var query:some View {
+        VStack(spacing:12) {
             HStack {
-                Text("\(m.court) 号场  ·  第 \(i+1) 局  \(m.phase)").font(.caption.bold())
+                Button { expanded.toggle() } label: {
+                    Label("筛选",systemImage:"slider.horizontal.3").font(.subheadline.bold())
+                }
+                if !selected.isEmpty { Button("清除 \(selected.count)") { selected.removeAll() }.font(.caption) }
                 Spacer()
-                if !locked { Button(m.done ? "修改比分":"完赛") { update(i,nil,0) } }
-                else { Text("已晋级排阵").font(.caption) }
+                ProgressView(value:Double(event.matches.filter(\.done).count),total:Double(max(1,event.matches.count))).frame(maxWidth:110)
+                Text(progress+" 场").font(.caption.bold()).foregroundStyle(slate)
             }
-            ForEach(0..<2,id:\.self) { side in
-                HStack {
-                    Text(event.name(side == 0 ? m.left : m.right)).frame(maxWidth:.infinity,alignment:.leading)
-                    if !m.done { Button { update(i,side,-1) } label:{Image(systemName:"minus.circle").font(.title2)}.disabled(m.score[side]==0) }
-                    Text(String(m.score[side])).font(.title2.bold().monospacedDigit()).frame(minWidth:36)
-                    if !m.done { Button { update(i,side,1) } label:{Image(systemName:"plus.circle.fill").font(.title2)} }
+            ScrollView(.horizontal,showsIndicators:false) {
+                HStack(spacing:6) {
+                    ForEach(MatchFilter.allCases,id:\.self) { option in
+                        let count = event.matches.filter { option.includes($0,in:event) }.count
+                        Button { filter = option } label: {
+                            Text("\(option.rawValue) \(count)").font(.caption.bold()).padding(.horizontal,10).padding(.vertical,8)
+                                .foregroundStyle(filter == option ? .white : primaryBlue)
+                                .background(filter == option ? primaryBlue : primaryBlue.opacity(0.075),in:Capsule())
+                        }.buttonStyle(.plain)
+                    }
                 }
             }
-        }.buttonStyle(.borderless).padding(.vertical,6)
+            if expanded {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:16) {
+                        ForEach(event.rules.players.indices,id:\.self) { id in
+                            Button { toggle(id) } label: {
+                                VStack {
+                                    PlayerBadge(player:event.rules.players[id],selected:selected.contains(id))
+                                    Text(event.rules.players[id].name).font(.caption)
+                                }
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }.courtPanel()
     }
-    func update(_ i:Int,_ side:Int?,_ delta:Int) {
-        guard var next = store.events.first(where:{$0.id == event.id}) else { return }
-        var m = next.matches[i]
-        if let side {
-            var score = m.score
-            score[side] = max(0,score[side]+delta)
-            m.scores = score
-        } else {
-            if !m.done && m.score[0] == m.score[1] { issue = "请先决出胜负"; return }
-            m.finished = !m.done
-        }
-        next.matches[i] = m
+
+    private func toggle(_ id:Int) {
+        if !selected.insert(id).inserted { selected.remove(id) }
+    }
+    private var roster:some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(event.rules.mode.label).font(.headline)
+            Text("场地 \(event.rules.courts.joined(separator:"、")) · \(event.rules.players.count) 人").font(.subheadline).foregroundStyle(slate)
+            ForEach(event.rules.players.indices,id:\.self) { i in
+                let player = event.rules.players[i]
+                HStack {
+                    Text("\(i+1)").foregroundStyle(slate).frame(width:28)
+                    PlayerBadge(player:player)
+                    Text(player.name).bold()
+                    Spacer()
+                    Text(event.rules.mode == .fixed ? "第 \(i/2+1) 队" : player.group).foregroundStyle(primaryBlue)
+                }.padding(8).background(courtWash,in:RoundedRectangle(cornerRadius:12))
+            }
+        }.courtPanel()
+    }
+
+    private var ranking:some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text("成绩排行").font(.title3.bold())
+            Text("按胜局、胜率和净胜分排序").font(.caption).foregroundStyle(slate)
+            HStack {
+                Text("排名").frame(width:34)
+                Text(event.rules.mode == .fixed ? "组合" : "球员")
+                Spacer()
+                Text("胜局").frame(width:40)
+                Text("净胜分").frame(width:50)
+            }.font(.caption.bold()).foregroundStyle(slate)
+            ForEach(Array(event.standings().enumerated()),id:\.offset) { i,rank in
+                Divider()
+                HStack {
+                    Text("\(i+1)").bold().frame(width:32,height:32)
+                        .background(i < 3 && rank.played > 0 ? [Color.yellow,.gray,.orange][i].opacity(0.24) : courtWash,in:Circle())
+                    VStack(alignment:.leading,spacing:5) {
+                        ForEach(rank.ids,id:\.self) { id in
+                            HStack {
+                                PlayerBadge(player:event.rules.players[id])
+                                Text(event.rules.players[id].name).font(.subheadline.bold())
+                            }
+                        }
+                        Text("\(rank.played) 场 · 胜率 \(Int((rank.rate*100).rounded()))% · 得分 \(rank.points)").font(.caption2).foregroundStyle(slate)
+                    }
+                    Spacer()
+                    Text("\(rank.wins)").bold().foregroundStyle(primaryBlue).frame(width:40)
+                    Text("\(rank.net)").bold().frame(width:50)
+                }
+            }
+        }.courtPanel()
+    }
+
+    private func team(_ ids:[Int],right:Bool) -> some View {
+        VStack(spacing:12) {
+            ForEach(ids,id:\.self) { id in
+                let player = event.rules.players[id]
+                let badge = PlayerBadge(player:player,selected:selected.contains(id))
+                Button { toggle(id) } label: {
+                    HStack(spacing:7) {
+                        if !right { badge }
+                        Text(player.name).font(.subheadline.bold()).lineLimit(2).minimumScaleFactor(0.75)
+                        if right { badge }
+                    }.frame(maxWidth:.infinity,alignment:right ? .trailing : .leading)
+                }.buttonStyle(.plain).accessibilityHint("筛选这位球友的对局")
+            }
+        }.frame(maxWidth:.infinity)
+    }
+
+    private func matchCard(_ i:Int) -> some View {
+        let m = event.matches[i]
+        let available = event.canStart(m)
+        let stateColor = m.done ? slate : m.playing ? Color(red:0.06,green:0.49,blue:0.3) : available ? primaryBlue : .orange
+        return VStack(spacing:12) {
+            HStack {
+                Text("第 \(i+1) 局").font(.headline)
+                Text("·  \(m.court) 号场  \(m.phase)").font(.subheadline).foregroundStyle(slate)
+                Spacer()
+                Text(m.done ? "已结束" : m.playing ? "进行中" : available ? "可开赛" : "等待")
+                    .font(.caption.bold()).foregroundStyle(stateColor).padding(.horizontal,9).padding(.vertical,5)
+                    .background(stateColor.opacity(0.1),in:Capsule())
+            }
+            HStack(spacing:6) {
+                team(m.left,right:false)
+                Button { editing = ScoreTarget(id:i) } label: {
+                    VStack(spacing:4) {
+                        HStack(spacing:4) {
+                            Text("\(m.score[0])").foregroundStyle(scoreRed)
+                            Text(":").foregroundStyle(slate.opacity(0.5))
+                            Text("\(m.score[1])").foregroundStyle(primaryBlue)
+                        }.font(.system(size:30,weight:.heavy,design:.rounded)).lineLimit(1).minimumScaleFactor(0.55)
+                        Text("净胜 \(m.score[0]-m.score[1])").font(.caption).foregroundStyle(slate)
+                    }.frame(width:94)
+                }.buttonStyle(.plain).accessibilityHint("修改比分")
+                team(m.right,right:true)
+            }
+            Divider()
+            HStack {
+                Text("第 \(m.round) 轮").font(.caption).foregroundStyle(slate)
+                Spacer()
+                if !m.playing && !m.done {
+                    Button("开始比赛") {
+                        do { try record(i,m.score,false) }
+                        catch { issue = error.localizedDescription }
+                    }.buttonStyle(.borderedProminent).foregroundStyle(.white).disabled(!available)
+                }
+                Button(m.done ? "改比分":"计分") { editing = ScoreTarget(id:i) }
+                    .buttonStyle(.bordered).foregroundStyle(primaryBlue)
+            }.font(.subheadline.bold()).buttonBorderShape(.capsule)
+        }.courtPanel()
+    }
+
+    private func record(_ i:Int,_ scores:[Int],_ finish:Bool) throws {
+        var next = event
+        guard finish || next.matches[i].playing || next.canStart(next.matches[i]) else { throw DrawError("球员或场地正在比赛中") }
+        guard !finish || scores[0] != scores[1] else { throw DrawError("请先决出胜负") }
+        next.matches[i].scores = scores
+        next.matches[i].started = true
+        next.matches[i].finished = finish
         next.advance()
-        do { try store.save(next) } catch { issue = error.localizedDescription }
+        try store.save(next)
+    }
+}
+
+private struct ScoreEditor:View {
+    let event:DrawEvent
+    let index:Int
+    let save:([Int],Bool) throws -> Void
+    @State private var fields:[String]
+    @State private var issue:String?
+    init(event:DrawEvent,index:Int,save:@escaping ([Int],Bool) throws -> Void) {
+        self.event = event
+        self.index = index
+        self.save = save
+        _fields = State(initialValue:event.matches[index].score.map { String($0) })
+    }
+    private var match:DrawMatch { event.matches[index] }
+    var body:some View {
+        ScrollView {
+            VStack(spacing:20) {
+                Text(match.done ? "修改总比分" : "记录总比分").font(.title2.bold())
+                Text("第 \(match.round) 轮 · \(match.court) 号场  \(match.phase) · 净胜 \(match.score[0]-match.score[1])")
+                    .font(.caption).foregroundStyle(slate)
+                let active = Set(event.matches.filter{$0.round == match.round}.flatMap{$0.left+$0.right})
+                let rest = event.rules.players.indices.filter{!active.contains($0)}
+                if !rest.isEmpty { Text("轮空 · "+event.name(rest)).font(.caption).foregroundStyle(slate) }
+                HStack {
+                    side(0,scoreRed)
+                    Text(":").font(.title.bold())
+                    side(1,primaryBlue)
+                }
+                if (match.stage.hasPrefix("group_") && event.matches.contains(where:{$0.stage == "semifinal"})) ||
+                    (match.stage == "semifinal" && event.matches.contains(where:{$0.stage == "final"})) {
+                    Text("后续对阵已生成。修改比分只更新成绩，不会改变已排好的晋级名单。").font(.caption).foregroundStyle(.orange)
+                }
+                if match.playing {
+                    Text("加减分自动保存，输入总比分后可直接完赛。").font(.caption).foregroundStyle(slate)
+                }
+                if let issue { Text(issue).font(.callout).foregroundStyle(.red) }
+                HStack {
+                    Button(match.playing ? "关闭" : "取消") { dismiss() }.buttonStyle(.bordered)
+                    Button(match.done ? "保存修改" : "保存并结束本局") { submit(true) }.buttonStyle(.borderedProminent).foregroundStyle(.white)
+                }.controlSize(.large).buttonBorderShape(.capsule)
+            }.padding(22)
+        }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible).tint(primaryBlue)
+        #if os(macOS)
+        .frame(width:420,height:380)
+        #endif
+    }
+    @Environment(\.dismiss) private var dismiss
+    private func side(_ n:Int,_ color:Color) -> some View {
+        VStack(spacing:12) {
+            Text(event.name(n == 0 ? match.left : match.right)).font(.subheadline.bold()).lineLimit(2)
+            TextField("0",text:$fields[n])
+                #if os(iOS)
+                .keyboardType(.numberPad)
+                #endif
+                .font(.system(size:40,weight:.heavy,design:.rounded)).foregroundStyle(color)
+                .multilineTextAlignment(.center).padding(10).background(color.opacity(0.08),in:RoundedRectangle(cornerRadius:14))
+            HStack {
+                ForEach([-1,1],id:\.self) { delta in
+                    Button {
+                        guard let value = Int(fields[n]), (0...999).contains(value) else {
+                            issue = "请先输入有效比分"
+                            return
+                        }
+                        fields[n] = String(min(999,max(0,value+delta)))
+                        if match.playing { submit(false) }
+                    } label: {
+                        Image(systemName:delta < 0 ? "minus.circle":"plus.circle.fill").font(.title).frame(width:44,height:44)
+                    }.buttonStyle(.plain).foregroundStyle(color)
+                }
+            }
+        }
+    }
+    private func submit(_ finish:Bool) {
+        let scores = fields.compactMap(Int.init)
+        guard scores.count == 2 && scores.allSatisfy({ (0...999).contains($0) }) else { issue = "请输入 0 到 999 的整数比分"; return }
+        do { try save(scores,finish); issue = nil } catch { issue = error.localizedDescription }
     }
 }
