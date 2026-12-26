@@ -413,7 +413,7 @@ struct ClipTimeline {
         guard let nearest,abs(nearest.time.timeIntervalSince(time)) <= 10 else { return nil }
         return nearest.bpm
     }
-    func csv(marks:[Double]) -> Data {
+    func csv(marks:[Double],comparison:ImpactMatch? = nil) -> Data {
         let locale = Locale(identifier:"en_US_POSIX")
         func decimal(_ n:Double) -> String { String(format:"%.3f",locale:locale,n) }
         var rows = [(Double,String)]()
@@ -421,12 +421,110 @@ struct ClipTimeline {
         for shot in shots {
             rows.append((seconds(shot.time),"手表挥拍,,\(shot.name),\(decimal(shot.speed))"))
         }
+        if let comparison {
+            for (i,j) in comparison.paired {
+                let shot = shots[i]
+                rows.append((comparison.sounds[j],"估算本人击球,,\(shot.name),\(decimal(shot.speed))"))
+            }
+            for time in comparison.unpairedSounds { rows.append((time,"未匹配声响,,,")) }
+        }
         for mark in marks { rows.append((mark,"手动击球,,,")) }
         var text = "\u{FEFF}视频秒,手表延后秒,来源,心率BPM,估算动作,估算拍速km/h\r\n"
         for (time,info) in rows.sorted(by:{ $0.0 < $1.0 }) {
             text += "\(decimal(time)),\(decimal(delay)),\(info)\r\n"
         }
         return Data(text.utf8)
+    }
+}
+#endif
+
+#if !os(watchOS)
+// 5 ms windows of 16 kHz mono PCM. Require a sharp, broadband attack
+// followed by a decay; suppress echoes before matching wrist events.
+struct ImpactDetector {
+    private var noise = 0.00001, highNoise = 0.00001
+    private var onset:Double?
+    private var loudest = 0.0
+    private var previous = 0.0
+    private var energy = 0.0, high = 0.0
+    private var count = 0
+    private var last = -1.0
+    private(set) var times:[Double] = []
+
+    mutating func consume(_ samples:UnsafeBufferPointer<Int16>,at start:Double) {
+        for i in samples.indices {
+            let sample = Double(samples[i])/32768
+            let diff = sample-previous
+            previous = sample
+            energy += sample*sample
+            high += diff*diff
+            count += 1
+            guard count == 80 else { continue }
+            let t = start + Double(i)/16000
+            let power = energy/80, treble = high/80
+            count = 0; energy = 0; high = 0
+            if let attack = onset {
+                if t-attack < 0.025 { loudest = max(loudest,treble) }
+                if t-attack >= 0.055 {
+                    if treble < loudest*0.24 {
+                        times.append(attack)
+                        last = attack
+                    }
+                    onset = nil
+                }
+            } else if t-last > 0.16, power > max(0.00008,noise*6),
+                      treble > max(0.00004,highNoise*12), treble > power*0.16 {
+                onset = t
+                loudest = treble
+            }
+            noise = 0.96*noise + 0.04*min(power,noise*12+0.00001)
+            highNoise = 0.96*highNoise + 0.04*min(treble,highNoise*12+0.00001)
+        }
+    }
+}
+
+struct ImpactMatch {
+    let sounds:[Double]
+    let paired:[Int:Int] // watch index -> audio index
+    var unpairedSounds:[Double] {
+        let used = Set(paired.values)
+        return sounds.indices.compactMap { used.contains($0) ? nil : sounds[$0] }
+    }
+    // Estimate a single stable clock offset only when several independent
+    // strokes agree and the next competing peak is significantly weaker.
+    static func offset(wrist:[Double],sounds:[Double]) -> Double? {
+        guard wrist.count >= 5, sounds.count >= 5 else { return nil }
+        var bins = Array(repeating:0,count:151)
+        var lo = 0
+        for t in wrist {
+            while lo < sounds.count && sounds[lo] < t-1.5 { lo += 1 }
+            for s in sounds[lo...] {
+                if s > t+1.5 { break }
+                let slot = Int(((s-t)*50).rounded())+75
+                for j in max(0,slot-3)...min(150,slot+3) { bins[j] += 4-abs(j-slot) }
+            }
+        }
+        guard let peak = bins.indices.max(by:{ bins[$0] < bins[$1] }) else { return nil }
+        let rival = bins.indices.filter { abs($0-peak)>8 }.map { bins[$0] }.max() ?? 0
+        guard bins[peak] >= max(14,wrist.count), Double(bins[peak]) > Double(rival)*1.5 else { return nil }
+        return Double(peak-75)/50
+    }
+    init(wrist:[Double],sounds:[Double]) {
+        self.sounds = sounds
+        var pairs = [Int:Int](), used = Set<Int>()
+        var edges = [(i:Int,j:Int,distance:Double)]()
+        var j = 0
+        for (i,t) in wrist.enumerated() {
+            while j < sounds.count && sounds[j] < t-0.12 { j += 1 }
+            for k in j..<sounds.count {
+                if sounds[k] > t+0.12 { break }
+                edges.append((i,k,abs(t-sounds[k])))
+            }
+        }
+        for edge in edges.sorted(by:{ $0.distance < $1.distance }) where pairs[edge.i] == nil {
+            if used.insert(edge.j).inserted { pairs[edge.i] = edge.j }
+        }
+        paired = pairs
     }
 }
 #endif

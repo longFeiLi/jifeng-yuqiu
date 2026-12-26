@@ -180,3 +180,26 @@ do {
     assert(!none.matched && !none.hasMotion && none.nearby(0) == nil)
     print("PASS clip alignment, separate marks, CSV, adjacent clips and missing samples")
 }
+
+do {
+    var detector = ImpactDetector()
+    var pcm = [Int16](repeating:0,count:16000*5)
+    for start in [3200,3840,14400,26000,40500,61000] {
+        for j in 0..<160 { pcm[start+j] = j%2 == 0 ? 12400 : -12400 }
+    }
+    for i in stride(from:0,to:pcm.count,by:1024) {
+        let part = Array(pcm[i..<min(i+1024,pcm.count)])
+        part.withUnsafeBufferPointer { detector.consume($0,at:Double(i)/16000) }
+    }
+    assert(detector.times.count == 5)
+    let wrist = [0.5,1.93,2.73,4.66,5.89,7.33,10.1]
+    let sounds = (wrist.map { $0+0.36 } + [0.1,2.12,9.9]).sorted()
+    let delay = ImpactMatch.offset(wrist:wrist,sounds:sounds)!
+    assert(abs(delay-0.36)<0.01)
+    let match = ImpactMatch(wrist:wrist.map{$0+delay},sounds:sounds)
+    assert(match.paired.count == 7 && match.unpairedSounds.count == 3)
+    assert(ImpactMatch(wrist:[0.92,1.01],sounds:[1.0]).paired == [1:0])
+    assert(ImpactMatch.offset(wrist:wrist,sounds:[]) == nil)
+    assert(ImpactMatch.offset(wrist:wrist,sounds:(sounds + wrist.map{$0-0.4}).sorted()) == nil)
+    print("PASS audio transient detection, echo rejection, stable and ambiguous offsets, one-to-one matching")
+}

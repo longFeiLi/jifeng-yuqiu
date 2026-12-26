@@ -62,6 +62,7 @@ struct Clip: Identifiable {
         do {
             try FileManager.default.removeItem(at:clip.url)
             UserDefaults.standard.removeObject(forKey:"review."+clip.id)
+            try? FileManager.default.removeItem(at:URL.cachesDirectory.appendingPathComponent("impacts-v1-"+clip.id+".json"))
             reload()
         }
         catch { self.error = error.localizedDescription }
@@ -493,7 +494,54 @@ struct TrainingTableExport<Label:View>:View {
     }
 }
 
+private enum AudioScan {
+    enum Failure:LocalizedError {
+        case silent, unreadable
+        var errorDescription:String? {
+            switch self {
+            case .silent: return "视频没有音轨，无法用击球声校正。"
+            case .unreadable: return "音轨读取失败，仍可查看手表数据。"
+            }
+        }
+    }
+    static func scan(_ clip:Clip) async throws -> [Double] {
+        let cache = URL.cachesDirectory.appendingPathComponent("impacts-v1-"+clip.id+".json")
+        if let data = try? Data(contentsOf:cache),let hits = try? JSONDecoder().decode([Double].self,from:data) { return hits }
+        let asset = AVURLAsset(url:clip.url)
+        guard let audio = try await asset.loadTracks(withMediaType:.audio).first else { throw Failure.silent }
+        let reader = try AVAssetReader(asset:asset)
+        let output = AVAssetReaderTrackOutput(track:audio,outputSettings:[
+            AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:16000,AVNumberOfChannelsKey:1,
+            AVLinearPCMBitDepthKey:16,AVLinearPCMIsFloatKey:false,AVLinearPCMIsBigEndianKey:false,
+            AVLinearPCMIsNonInterleaved:false
+        ])
+        guard reader.canAdd(output) else { throw Failure.unreadable }
+        reader.add(output)
+        guard reader.startReading() else { throw Failure.unreadable }
+        var detector = ImpactDetector()
+        while let buffer = output.copyNextSampleBuffer() {
+            if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
+            guard let block = CMSampleBufferGetDataBuffer(buffer) else { throw Failure.unreadable }
+            let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+            let size = CMBlockBufferGetDataLength(block)
+            guard pts.isFinite, size > 0, size%2 == 0 else { throw Failure.unreadable }
+            var samples = [Int16](repeating:0,count:size/2)
+            try samples.withUnsafeMutableBufferPointer { ptr in
+                guard CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:size,destination:ptr.baseAddress!) == 0 else {
+                    throw Failure.unreadable
+                }
+                detector.consume(UnsafeBufferPointer(ptr),at:pts)
+            }
+        }
+        guard reader.status == .completed else { throw Failure.unreadable }
+        let hits = detector.times.filter { $0 >= 0 }
+        if let data = try? JSONEncoder().encode(hits) { try? data.write(to:cache,options:.atomic) }
+        return hits
+    }
+}
+
 private struct ReviewNotes:Codable {
+    var manual:Bool?
     var delay = 0.0
     var marks:[Double] = []
 }
@@ -509,16 +557,29 @@ private struct ClipReview:View {
     @State private var issue = ""
     @State private var csv = CSVFile()
     @State private var saving = false
+    @State private var comparison:ImpactMatch?
+    @State private var sounds:[Double]?
+    @State private var suggested:Double?
+    @State private var scanning = false
+    @State private var scanError = ""
+    @State private var matchedIDs = Set<UUID>()
     @State private var smashOnly = false
 
     init(clip:Clip) {
         self.clip = clip
         _player = State(initialValue:AVPlayer(url:clip.url))
         let data = UserDefaults.standard.data(forKey:"review."+clip.id) ?? Data()
-        _notes = State(initialValue:(try? JSONDecoder().decode(ReviewNotes.self,from:data)) ?? ReviewNotes())
+        var saved = (try? JSONDecoder().decode(ReviewNotes.self,from:data)) ?? ReviewNotes()
+        if saved.manual == nil { saved.manual = saved.delay != 0 }
+        _notes = State(initialValue:saved)
     }
     private func update() {
         track = ClipTimeline(start:clip.start,length:length,delay:notes.delay,reports:reports)
+        if let track, let sounds {
+            let result = ImpactMatch(wrist:track.shots.map { track.seconds($0.time) },sounds:sounds)
+            comparison = result
+            matchedIDs = Set(result.paired.keys.map { track.shots[$0].id })
+        }
         if let data = try? JSONEncoder().encode(notes) { UserDefaults.standard.set(data,forKey:"review."+clip.id) }
     }
     private func load() async {
@@ -534,6 +595,7 @@ private struct ClipReview:View {
                 }
             }.value
             update()
+            await analyze()
         } catch { issue = "无法读取视频或训练数据："+error.localizedDescription }
     }
     private var position:Double {
@@ -578,7 +640,8 @@ private struct ClipReview:View {
                     LazyVStack(alignment:.leading,spacing:14) {
                         if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
                         if let track {
-                            reviewControls(track)
+                            analysisPanel(track)
+                            DisclosureGroup("校时与历史标记") { reviewControls(track) }.font(.subheadline)
                             events(track)
                         } else if issue.isEmpty { ProgressView() }
                     }.padding()
@@ -590,10 +653,10 @@ private struct ClipReview:View {
                     Button("导出 CSV") {
                         if let track {
                             player.pause()
-                            csv = CSVFile(track.csv(marks:notes.marks))
+                            csv = CSVFile(track.csv(marks:notes.marks,comparison:comparison))
                             saving = true
                         }
-                    }.disabled(track == nil)
+                    }.disabled(track == nil || scanning)
                 }
             }
             .fileExporter(isPresented:$saving,document:csv,contentType:.commaSeparatedText,
@@ -602,21 +665,88 @@ private struct ClipReview:View {
             }
         }.task { await load() }.onDisappear { player.pause() }
     }
+    private func analyze() async {
+        scanning = true
+        defer { scanning = false }
+        do {
+            let source = clip
+            let task = Task.detached(priority:.utility) { try await AudioScan.scan(source) }
+            let times = try await withTaskCancellationHandler(operation:{ try await task.value },onCancel:{ task.cancel() })
+            try Task.checkCancellation()
+            sounds = times.filter { $0 < length }
+            let base = ClipTimeline(start:clip.start,length:length,delay:0,reports:reports)
+            suggested = ImpactMatch.offset(wrist:base.shots.map { base.seconds($0.time) },sounds:sounds ?? [])
+            if notes.manual != true,let suggested { notes.delay = suggested }
+            update()
+        } catch is CancellationError { }
+        catch { scanError = error.localizedDescription }
+    }
+    private func reviewMetric(_ name:String,_ value:String,_ tint:Color)->some View {
+        VStack(spacing:6) {
+            Text(value).font(.title2.bold().monospacedDigit()).foregroundStyle(tint)
+            Text(name).font(.caption).foregroundStyle(slate)
+        }.frame(maxWidth:.infinity)
+    }
+    @ViewBuilder private func analysisPanel(_ track:ClipTimeline)->some View {
+        VStack(alignment:.leading,spacing:14) {
+            Label("击球对比",systemImage:"waveform").font(.headline).foregroundStyle(primaryBlue)
+            if scanning {
+                HStack { ProgressView(); Text("正在本机分析击球声…").font(.subheadline) }
+            } else if !scanError.isEmpty {
+                Text(scanError).font(.subheadline)
+            } else if let comparison {
+                let count = comparison.paired.count
+                HStack {
+                    reviewMetric("手表挥拍",track.hasMotion ? "\(track.shots.count)" : "—",RallyPalette.navy)
+                    reviewMetric("疑似击球声","\(comparison.sounds.count)",.orange)
+                    reviewMetric("估算本人击球",track.hasMotion && !comparison.sounds.isEmpty ? "\(count)" : "—",primaryBlue)
+                }
+                if track.hasMotion {
+                    Text("未匹配挥拍 \(track.shots.count-count) 次 · 独立声响 \(comparison.sounds.count-count) 次")
+                        .font(.caption.bold())
+                    if notes.manual == true {
+                        Button("恢复自动校时") {
+                            notes.manual = false
+                            notes.delay = suggested ?? 0
+                            update()
+                        }
+                    } else if let suggested {
+                        Text("自动校时 "+String(format:"%+.2f 秒",suggested)).font(.caption)
+                    } else {
+                        Text("没有稳定的时间差，按原时间对比。").font(.caption)
+                    }
+                }
+                Text("仅将挥拍前后 0.12 秒内匹配的击球声计入本人估算。邻场、对手和漏音会影响结果，原训练记录保持不变。")
+                    .font(.caption).foregroundStyle(slate)
+                if !comparison.sounds.isEmpty {
+                    DisclosureGroup("按击球声回看") {
+                        ScrollView(.horizontal,showsIndicators:false) {
+                            LazyHStack {
+                                ForEach(comparison.sounds,id:\.self) { t in
+                                    Button(timestamp(t)) { seek(max(0,t-0.25)) }.buttonStyle(.bordered)
+                                }
+                            }
+                        }
+                    }.font(.subheadline)
+                }
+            }
+        }.courtPanel()
+    }
     private func reviewControls(_ track:ClipTimeline)->some View {
         VStack(alignment:.leading,spacing:12) {
             if !track.matched {
-                Text("未匹配到同时段训练。可先同步手表再打开，或手动标记击球。").foregroundStyle(slate)
+                Text("未匹配到同时段训练。可先同步手表再打开，独立声响无法确定击球人。").foregroundStyle(slate)
             } else {
                 Text("心率取附近 10 秒内最近的采样。挥拍和杀球按播放进度累计，空挥也可能计入。").foregroundStyle(slate)
             }
             if !reports.isEmpty {
-                Stepper(value:Binding(get:{ notes.delay },set:{ notes.delay = ($0*10).rounded()/10; update() }),in:-30...30,step:0.1) {
+                Stepper(value:Binding(get:{ notes.delay },set:{ notes.manual = true; notes.delay = ($0*10).rounded()/10; update() }),in:-30...30,step:0.1) {
                     Text("手表数据 "+String(format:"%+.1f 秒",notes.delay)).monospacedDigit()
                 }
                 HStack {
                     Text("正值让手表数据在视频中晚出现。").font(.caption)
                     Spacer()
-                    Button("复位") { notes.delay = 0; update() }
+                    Button("复位") { notes.manual = true; notes.delay = 0; update() }
                 }
             }
             Divider()
@@ -654,6 +784,10 @@ private struct ClipReview:View {
                     HStack {
                         Image(systemName:"play.circle")
                         Text(timestamp(t)).monospacedDigit()
+                        if comparison != nil {
+                            Image(systemName:matchedIDs.contains(shot.id) ? "waveform.circle.fill" : "questionmark.circle")
+                                .accessibilityLabel(matchedIDs.contains(shot.id) ? "已匹配击球声" : "未匹配击球声")
+                        }
                         Text(shot.name)
                         Spacer()
                         Text(number(shot.speed)+" km/h")

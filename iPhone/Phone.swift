@@ -30,7 +30,7 @@ func clock(_ d: Date) -> String { d.formatted(.dateTime.hour(.twoDigits(amPM:.om
 
 struct PhoneTabs: View {
     #if targetEnvironment(simulator)
-    @State private var selection = ProcessInfo.processInfo.arguments.contains("-videoPreview") ? 3 : 0
+    @State private var selection = ProcessInfo.processInfo.arguments.contains("-videoPreview") ? 3 : (ProcessInfo.processInfo.arguments.contains("-dataPreview") ? 4 : 0)
     #else
     @State private var selection = 0
     #endif
@@ -41,7 +41,7 @@ struct PhoneTabs: View {
             #if os(iOS)
             VideoHome().tag(3).tabItem { Label("视频",systemImage:"video.fill") }
             #endif
-            BackupView().tag(4).tabItem { Label("导入导出",systemImage:"square.and.arrow.up.on.square") }
+            DataCenter().tag(4).tabItem { Label("数据中心",systemImage:"square.stack.3d.up.fill") }
         }
     }
 }
@@ -93,7 +93,7 @@ struct History: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment:.leading,spacing:16) {
+                VStack(alignment:.leading,spacing:12) {
                     HStack {
                         ClubHeader(title:"今日训练")
                         Spacer()
@@ -115,6 +115,7 @@ struct History: View {
                     }.courtPanel()
                     #endif
                     if !error.isEmpty { Text(error).foregroundStyle(coral) }
+                    TodayBoard(stats:today)
                     Button { showingSummary = true } label: {
                         HStack {
                             Image(systemName:"chart.bar.xaxis").font(.title2).frame(width:44,height:44).background(.white.opacity(0.18),in:RoundedRectangle(cornerRadius:13))
@@ -128,12 +129,6 @@ struct History: View {
                         }.padding(18).foregroundStyle(.white)
                          .background(drawAction,in:RoundedRectangle(cornerRadius:20))
                     }.buttonStyle(.plain)
-                    HStack {
-                        Text(Date.now.formatted(.dateTime.month().day().weekday())).font(.headline)
-                        Spacer()
-                        Text("已记录 \(today.games) 场").foregroundStyle(primaryBlue)
-                    }
-                    Dashboard(stats:today)
                     if games.isEmpty && !loading {
                         VStack(alignment:.leading,spacing:10) {
                             Label("暂无训练记录",systemImage:"applewatch").font(.headline).foregroundStyle(primaryBlue)
@@ -157,6 +152,85 @@ struct History: View {
             }
             .onChange(of:phase) { if phase == .active { Task { await refresh() } } }
             #endif
+        }
+    }
+}
+
+private struct TodayBoard:View {
+    let stats:CourtStats
+    private func count(_ n:Int)->String { stats.swings == nil ? "—" : String(n) }
+    private func value(_ label:String,_ n:String,_ unit:String = "",color:Color = ink)->some View {
+        VStack(alignment:.leading,spacing:4) {
+            Text(label).font(.caption).foregroundStyle(slate)
+            HStack(alignment:.firstTextBaseline,spacing:3) {
+                Text(n).font(.system(size:22,weight:.bold,design:.rounded)).foregroundStyle(color)
+                if !unit.isEmpty { Text(unit).font(.caption2).foregroundStyle(slate) }
+            }
+        }.lineLimit(1).minimumScaleFactor(0.65).frame(maxWidth:.infinity,alignment:.leading)
+    }
+    var body:some View {
+        VStack(spacing:14) {
+            VStack(spacing:12) {
+                HStack {
+                    Text(Date.now.formatted(.dateTime.month().day().weekday())).font(.headline)
+                    Spacer()
+                    Text("今日 \(stats.games) 场").font(.caption.bold()).foregroundStyle(primaryBlue)
+                        .padding(.horizontal,10).padding(.vertical,5).background(primaryBlue.opacity(0.09),in:Capsule())
+                }
+                HStack(spacing:20) {
+                    ZStack {
+                        Circle().stroke(primaryBlue.opacity(0.09),lineWidth:12)
+                        Circle().trim(from:0,to:min(1,stats.duration/CourtStats.goal))
+                            .stroke(AngularGradient(colors:[.cyan,primaryBlue,.indigo],center:.center),style:StrokeStyle(lineWidth:12,lineCap:.round))
+                            .rotationEffect(.degrees(-90)).opacity(stats.duration > 0 ? 1 : 0)
+                        VStack(spacing:3) {
+                            Image(systemName:stats.percent >= 100 ? "medal.fill" : "figure.badminton").foregroundStyle(primaryBlue)
+                            Text("\(stats.percent)%").font(.system(size:30,weight:.bold,design:.rounded))
+                            Text("目标 60 分钟").font(.caption2).foregroundStyle(slate)
+                        }
+                    }.frame(width:114,height:114).padding(7)
+                    VStack(alignment:.leading,spacing:12) {
+                        value("训练时长",elapsed(stats.duration),color:primaryBlue)
+                        value("活动消耗",number(stats.kcal),"千卡",color:.orange)
+                    }
+                }
+                Divider()
+                HStack {
+                    value("平均心率",number(stats.mean),"BPM",color:coral)
+                    value("最高心率",number(stats.peak),color:coral)
+                    value("最低心率",number(stats.low),color:coral)
+                }
+            }.courtPanel()
+            VStack(alignment:.leading,spacing:11) {
+                HStack {
+                    Label("击球统计",systemImage:"tennis.racket").font(.headline).foregroundStyle(primaryBlue)
+                    Spacer()
+                    Text("拍速为估算值").font(.caption).foregroundStyle(slate)
+                }
+                HStack {
+                    value("挥拍",count(stats.swings ?? 0),"次")
+                    value("杀球",count(stats.smash),"次")
+                    value("最大连拍",count(stats.longest),"次")
+                }
+                Divider()
+                HStack {
+                    value("最大拍速",number(stats.fastest),"km/h")
+                    value("杀球峰值",number(stats.fastestSmash),"km/h")
+                    value("杀球均速",number(stats.averageSmashSpeed),"km/h")
+                }
+                Divider()
+                HStack {
+                    value("高远球",count(stats.clear))
+                    value("正手",count(stats.forehand))
+                    value("反手",count((stats.swings ?? 0)-stats.forehand))
+                }
+                HStack {
+                    value("上手球",count(stats.high))
+                    value("下手球",count((stats.swings ?? 0)-stats.high))
+                    value("平均拍速",number(stats.averageSpeed),"km/h")
+                }
+                if stats.partialMotion { Text(stats.swings == nil ? "暂无动作采样" : "部分训练缺少动作采样").font(.caption).foregroundStyle(.orange) }
+            }.courtPanel()
         }
     }
 }
@@ -660,7 +734,13 @@ private struct BackupDocument: FileDocument {
     }
 }
 
-private struct BackupView: View {
+private struct DataCenter: View {
+    private func dataValue(_ label:String,_ value:String)->some View {
+        VStack(spacing:6) {
+            Text(value).font(.headline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.6)
+            Text(label).font(.caption).opacity(0.9)
+        }.frame(maxWidth:.infinity)
+    }
     private func backupRow(_ title:String,_ note:String,_ symbol:String) -> some View {
         HStack(spacing:12) {
             Image(systemName:symbol).font(.title3.bold()).foregroundStyle(primaryBlue)
@@ -674,6 +754,23 @@ private struct BackupView: View {
         }.contentShape(Rectangle()).padding(.vertical,5)
     }
 
+    @State private var total = 0
+    @State private var lastBackup = UserDefaults.standard.object(forKey:"lastTrainingBackup") as? Date
+    #if os(iOS)
+    @ObservedObject private var library = VideoLibrary.shared
+    private var storage:String {
+        let bytes = library.clips.reduce(Int64(0)) { sum, clip in
+            sum + Int64((try? clip.url.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0)
+        }
+        return ByteCountFormatter.string(fromByteCount:bytes,countStyle:.file)
+    }
+    #endif
+    private func refreshCounts() {
+        total = (try? Archive.files().count) ?? 0
+        #if os(iOS)
+        library.reload()
+        #endif
+    }
     @State private var importing = false
     @State private var exporting = false
     @State private var document = BackupDocument()
@@ -682,27 +779,28 @@ private struct BackupView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment:.leading,spacing:18) {
-                    ClubHeader(title:"导入导出")
+                    ClubHeader(category:"本机资料",title:"数据中心")
                     #if os(iOS)
-                    Text("分析与回看").font(.headline)
+                    HStack {
+                        dataValue("训练记录","\(total) 场")
+                        dataValue("本机视频","\(library.clips.count) 段")
+                        dataValue("视频占用",storage)
+                    }.padding(.vertical,20).foregroundStyle(.white).background(drawAction,in:RoundedRectangle(cornerRadius:18))
+                    Text("复盘与分享").font(.headline)
                     VStack(spacing:12) {
                         NavigationLink {
                             VideoExports()
                         } label: {
-                            backupRow("视频与逐拍数据","回看、校时，分别导出视频和时间轴 CSV","film.stack")
+                            backupRow("视频击球分析","对比手表挥拍和击球声，分享视频或逐拍表","waveform")
                         }
                         Divider()
                         TrainingTableExport {
-                            backupRow("训练汇总表","每场一行，可用 Excel 或 Numbers 打开","tablecells")
+                            backupRow("导出训练表格","每场一行，适合用 Excel 或 Numbers 对比","tablecells")
                         }
                     }.buttonStyle(.plain).courtPanel()
-                    Text("训练备份").font(.headline)
+                    Text("换机与恢复").font(.headline)
                     #endif
                     VStack(alignment:.leading,spacing:12) {
-                        Button { importing = true } label: {
-                            backupRow("导入训练记录","从 JSON 备份恢复，自动跳过重复场次","square.and.arrow.down")
-                        }
-                        Divider()
                         Button {
                             do {
                                 let recordings = try Archive.files().map { try Archive.read($0) }
@@ -711,17 +809,22 @@ private struct BackupView: View {
                                 exporting = true
                             } catch { message = "导出失败：" + error.localizedDescription }
                         } label: {
-                            backupRow("导出训练备份","将训练记录保存为 JSON 文件","square.and.arrow.up")
+                            backupRow("备份训练记录",lastBackup.map { "上次导出 "+$0.formatted(date:.abbreviated,time:.shortened) } ?? "换机或卸载前，保存一份 JSON 文件","square.and.arrow.up")
+                        }
+                        Divider()
+                        Button { importing = true } label: {
+                            backupRow("从备份恢复","选择 JSON 文件，重复场次自动跳过","square.and.arrow.down")
                         }
                     }.buttonStyle(.plain).courtPanel()
                     if !message.isEmpty { Text(message).foregroundStyle(primaryBlue).courtPanel() }
                     VStack(alignment:.leading,spacing:10) {
-                        Label("备份内容",systemImage:"info.circle").font(.headline).foregroundStyle(ink)
-                        Text("心率、活动热量、逐拍识别、估算拍速和场地备注。轮转球局、视频和手动标记不在 JSON 备份内。")
+                        Label("哪些需要单独保存？",systemImage:"info.circle").font(.headline).foregroundStyle(ink)
+                        Text("备份包含训练数据和场地备注。视频请在复盘列表中单独分享保存。轮转球局、校时和标记仅保存在本机。")
                         Text("导入不会写入 Apple 健康。备份包含个人健康数据，请妥善保存。")
                     }.font(.subheadline).foregroundStyle(slate).courtPanel()
                 }.padding(20)
             }.background(courtWash.ignoresSafeArea())
+            .onAppear { refreshCounts() }
             .fileImporter(isPresented:$importing,allowedContentTypes:[.json]) { result in
                 do {
                     let url = try result.get()
@@ -745,6 +848,7 @@ private struct BackupView: View {
                         added += 1
                         if let court = backup.courts[r.game.id.uuidString] { try Archive.setCourt(r.game.id,court) }
                     }
+                    refreshCounts()
                     message = "已导入 \(added) 场，跳过重复 \(skipped) 场"
                     #if os(iOS)
                     NotificationCenter.default.post(name:Transfer.changed,object:nil)
@@ -753,7 +857,10 @@ private struct BackupView: View {
             }
             .fileExporter(isPresented:$exporting,document:document,contentType:.json,defaultFilename:"疾风羽球训练备份") { result in
                 switch result {
-                case .success: message = "备份已导出"
+                case .success:
+                    lastBackup = Date()
+                    UserDefaults.standard.set(lastBackup,forKey:"lastTrainingBackup")
+                    message = "备份已导出"
                 case .failure(let error): message = "导出失败：" + error.localizedDescription
                 }
             }
