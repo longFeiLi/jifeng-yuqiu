@@ -312,20 +312,42 @@ struct CourtName: View {
 import WebKit
 
 private struct ChartPanel: View {
+    @State private var expanded = false
     let report: Report
     var body: some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
                 Text("全场运动节奏").font(.headline)
+                #if os(iOS)
+                Button { expanded = true } label: {
+                    Image(systemName:"arrow.up.left.and.arrow.down.right").frame(width:36,height:36)
+                }.accessibilityLabel("全屏查看运动节奏")
+                #endif
                 Spacer()
                 Text(elapsed(report.end.timeIntervalSince(report.start))).font(.subheadline.bold().monospacedDigit()).foregroundStyle(primaryBlue)
             }
             if let html = chartHTML {
-                OfflineChart(html:html).frame(height:436)
+                OfflineChart(html:html).frame(height:620)
+                    #if os(iOS)
+                    .fullScreenCover(isPresented:$expanded) {
+                        NavigationStack {
+                            OfflineChart(html:html)
+                                .padding(.horizontal,12)
+                                .background(Color.white)
+                                .navigationTitle("全场运动节奏")
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar {
+                                    ToolbarItem(placement:.confirmationAction) {
+                                        Button("完成") { expanded = false }
+                                    }
+                                }
+                        }
+                    }
+                    #endif
             } else {
                 Text("无法加载节奏图，请查看下方全场统计与逐拍明细。").font(.caption)
             }
-            Text("竖线越密，挥拍越频繁。高度表示估算拍速，橙色只显示杀球。点按或横滑查看同一时刻的数据，点顶部数字返回全场。")
+            Text("竖线越密，挥拍越频繁。高度表示估算拍速，橙色只显示杀球。单指查看数据，双指缩放或平移时间轴，点顶部数字返回全场。")
                 .font(.caption).foregroundStyle(slate)
         }.courtPanel()
     }

@@ -1,17 +1,17 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
 <style>
 *{box-sizing:border-box}
-body{margin:0;color:#0f172a;font:12px -apple-system,BlinkMacSystemFont,sans-serif;user-select:none;-webkit-user-select:none;font-variant-numeric:tabular-nums}
+body{display:flex;flex-direction:column;height:100vh;margin:0;color:#0f172a;font:12px -apple-system,BlinkMacSystemFont,sans-serif;user-select:none;-webkit-user-select:none;font-variant-numeric:tabular-nums}
 header,section,footer{display:flex;align-items:center;justify-content:space-between}
 header,footer{color:#526176;font-size:11px}
 section{margin:7px 0 10px;border-radius:12px;padding:8px 3px;background:#f4f7fb}
 section div{display:grid;gap:2px;text-align:center;flex:1;color:#526176;font-size:11px}
 b{font-size:16px;color:var(--ink)}
-#plot{width:100%;height:328px;touch-action:pan-y;position:relative}
+#plot{width:100%;flex:1;min-height:0;touch-action:pan-y;position:relative}
 #cursor{position:absolute;inset:0 auto 0 0;width:1px;background:#64748b99;pointer-events:none;z-index:3}
 footer{padding:0 5px 0 29px;font-size:10px}
 </style></head><body>
@@ -28,12 +28,17 @@ footer{padding:0 5px 0 29px;font-size:10px}
 const data=/*DATA*/{};
 const {heart,swings,smashes,energy,duration}=data;
 const host=document.getElementById('plot');
-const plot=echarts.init(host,null,{renderer:'canvas'});
+const plot=echarts.init(host,null,{renderer:'canvas',height:host.clientHeight});
 const colors=['#df325f','#2563eb','#ec831b','#746ade'];
 const labels=['心率 · 次/分','挥拍 · km/h','杀球 · km/h','累计能量 · 千卡'];
 const groups=[heart,swings,smashes,energy];
 const speedMax=Math.max(10,Math.ceil((swings||[]).reduce((m,p)=>Math.max(m,p[1]),0)/10)*10);
-const grid=groups.map((_,i)=>({left:30,right:6,top:i*82+19,height:54}));
+const rowHeight=()=>host.clientHeight/groups.length;
+const layout=()=>({
+ grid:groups.map((_,i)=>({left:30,right:6,top:i*rowHeight()+22,height:rowHeight()-34})),
+ title:labels.map((label,i)=>({text:label+(groups[i]?.length?'':groups[i]?'  ·  无记录':'  ·  无采样'),
+ top:i*rowHeight(),left:0,padding:0,textStyle:{fontSize:12,color:colors[i],fontWeight:600}}))
+});
 const times=groups.map((_,i)=>({type:'value',min:0,max:duration,gridIndex:i,show:false,boundaryGap:[0,0]}));
 const values=groups.map((g,i)=>({type:'value',gridIndex:i,min:i===0?undefined:0,max:i===1||i===2?speedMax:undefined,
  scale:i===0,splitNumber:2,minInterval:1,axisLabel:{fontSize:9,color:'#64748b',margin:4,hideOverlap:true},
@@ -50,11 +55,20 @@ const series=groups.map((g,i)=>({
  lineStyle:{color:colors[i],width:i===1?1:1.65},itemStyle:{color:colors[i]},
  areaStyle:i===3?{color:'#746ade20'}:undefined
 }));
-plot.setOption({animation:false,grid,xAxis:times,yAxis:values,series,
- title:labels.map((label,i)=>({text:label+(groups[i]?.length?'':groups[i]?'  ·  无记录':'  ·  无采样'),
- top:i*82,left:0,padding:0,textStyle:{fontSize:11,color:colors[i],fontWeight:600}}))});
+plot.setOption({animation:false,...layout(),xAxis:times,yAxis:values,series});
 const clock=t=>[Math.floor(t/3600),Math.floor(t/60)%60,Math.floor(t)%60].map(n=>String(n).padStart(2,'0')).join(':');
-document.querySelector('footer').innerHTML=[0,0.5,1].map(f=>'<span>'+clock(duration*f)+'</span>').join('');
+let left=0,span=duration;
+function updateAxis(){
+ document.querySelector('footer').innerHTML=[0,0.5,1].map(f=>'<span>'+clock(left+span*f)+'</span>').join('');
+}
+function setRange(start,width){
+ span=Math.min(duration,Math.max(5,width));
+ left=Math.max(0,Math.min(duration-span,start));
+ plot.setOption({xAxis:times.map(()=>({min:left,max:left+span}))});
+ updateAxis();
+ show();
+}
+updateAxis();
 const cursor=document.createElement('div');cursor.id='cursor';host.appendChild(cursor);
 function upper(g,t){
  let a=0,b=g.length;
@@ -75,7 +89,7 @@ function show(t,hit,smash){
  const all=t==null;
  cursor.hidden=all;
  if(!all)cursor.style.left=plot.convertToPixel({xAxisIndex:0},t)+'px';
- document.getElementById('period').textContent=all?'全场概览':'已运动 '+clock(t);
+ document.getElementById('period').textContent=all?(span<duration?'全场统计 · 点按复位':'全场概览'):'已运动 '+clock(t);
  document.getElementById('detail').textContent=hit?(smash?'杀球 ':'挥拍 ')+Math.round(hit[1])+' km/h':all?'':'截至此刻';
  document.getElementById('heartLabel').textContent=all?'平均心率':'附近心率';
  const beat=nearest(heart,t??duration);
@@ -85,19 +99,46 @@ function show(t,hit,smash){
  document.querySelectorAll('b').forEach((e,i)=>e.textContent=stats[i]==null?'—':Math.round(stats[i]));
 }
 function inspect(x,y){
- const t=Math.min(duration,Math.max(0,plot.convertFromPixel({xAxisIndex:0},x)));
- const row=Math.floor(y/82);
+ const t=Math.min(left+span,Math.max(left,plot.convertFromPixel({xAxisIndex:0},x)));
+ const row=Math.floor(y/rowHeight());
  const hit=row===1||row===2?nearest(groups[row],t):null;
- if(hit && Math.abs(plot.convertToPixel({xAxisIndex:0},hit[0])-x)<5)show(hit[0],hit,row===2);
+ if(hit && hit[0]>=left && hit[0]<=left+span && Math.abs(plot.convertToPixel({xAxisIndex:0},hit[0])-x)<5)show(hit[0],hit,row===2);
  else show(t);
 }
-plot.getZr().on('click',e=>inspect(e.offsetX,e.offsetY));
+let pinch=null,ignoreUntil=0;
+function fingers(touches){
+ const [a,b]=touches;
+ const distance=Math.max(1,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY));
+ const x=(a.clientX+b.clientX)/2-host.getBoundingClientRect().left;
+ return {distance,fraction:Math.min(1,Math.max(0,(x-30)/(host.clientWidth-36)))};
+}
+plot.getZr().on('click',e=>{
+ if(!pinch && performance.now()>ignoreUntil)inspect(e.offsetX,e.offsetY);
+});
+host.addEventListener('touchstart',e=>{
+ if(e.touches.length!==2)return;
+ e.preventDefault();
+ const {distance,fraction}=fingers(e.touches);
+ pinch={distance,span,anchor:left+span*fraction};
+},{passive:false});
 host.addEventListener('touchmove',e=>{
- const p=e.touches[0],r=host.getBoundingClientRect();
- if(p)inspect(p.clientX-r.left,p.clientY-r.top);
-},{passive:true});
-document.querySelector('header').onclick=()=>show();
-document.querySelector('section').onclick=()=>show();
-window.addEventListener('resize',()=>{plot.resize();show()});
+ if(pinch){
+  e.preventDefault();
+  if(e.touches.length!==2)return;
+  const {distance,fraction}=fingers(e.touches);
+  const width=Math.min(duration,Math.max(5,pinch.span*pinch.distance/distance));
+  setRange(pinch.anchor-width*fraction,width);
+ }else if(e.touches.length===1){
+  const p=e.touches[0],r=host.getBoundingClientRect();
+  inspect(p.clientX-r.left,p.clientY-r.top);
+ }
+},{passive:false});
+function endGesture(e){
+ if(pinch && !e.touches.length){pinch=null;ignoreUntil=performance.now()+350}
+}
+host.addEventListener('touchend',endGesture);
+host.addEventListener('touchcancel',endGesture);
+document.querySelector('header').onclick=document.querySelector('section').onclick=()=>setRange(0,duration);
+new ResizeObserver(()=>{plot.resize({width:host.clientWidth,height:host.clientHeight});plot.setOption(layout());show()}).observe(host);
 show();
 </script></body></html>
