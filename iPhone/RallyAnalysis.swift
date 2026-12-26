@@ -456,16 +456,20 @@ extension CourtMap {
     // Image-plane scale at the hitter's depth, along the court width.
     // The airborne shuttle itself must never be projected onto the floor.
     func projectedSpeed(from a:CGPoint,to b:CGPoint,dt:Double,foot:CGPoint,aspect:Double)->Int? {
-        guard dt > 0.001,dt <= 0.16,aspect>0,let q = floor(foot),
+        guard dt > 0.001,dt <= 0.16,let scale = imageScale(foot:foot,aspect:aspect) else { return nil }
+        let speed = hypot((b.x-a.x)*aspect,b.y-a.y)*scale*3.6/dt
+        guard speed.isFinite,speed >= 1,speed < 600 else { return nil }
+        return Int(speed.rounded())
+    }
+    func imageScale(foot:CGPoint,aspect:Double)->Double? {
+        guard aspect>0,let q = floor(foot),
               (-1...7.1).contains(q.x),(-1.5...14.9).contains(q.y),
               let x = floor(CGPoint(x:foot.x+0.001,y:foot.y)),
               let y = floor(CGPoint(x:foot.x,y:foot.y+0.001)) else { return nil }
         let dx = (x.x-q.x)/aspect,dy = y.x-q.x
         let ex = (x.y-q.y)/aspect,ey = y.y-q.y
         let scale = abs(dx*ey-dy*ex)*1000/hypot(ex,ey)
-        let speed = hypot((b.x-a.x)*aspect,b.y-a.y)*scale*3.6/dt
-        guard speed.isFinite,speed >= 1,speed < 600 else { return nil }
-        return Int(speed.rounded())
+        return scale.isFinite && scale > 0 ? scale : nil
     }
 }
 

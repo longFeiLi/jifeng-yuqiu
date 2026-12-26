@@ -41,6 +41,32 @@ import Foundation
         let rect = CourtMap([CGPoint.zero,CGPoint(x:1,y:0),CGPoint(x:1,y:1),CGPoint(x:0,y:1)])!
         assert(rect.projectedSpeed(from:.zero,to:CGPoint(x:0.1,y:0),dt:0.05,foot:a.foot,aspect:1.78) == 44)
         assert(rect.projectedSpeed(from:.zero,to:a.hip,dt:0,foot:a.foot,aspect:1.78) == nil)
+        let grip = try JSONDecoder().decode(RacketPlayer.self,from:Data("""
+        {"id":1,"hand":[0.5,0.5],"foot":[0.3,0.9],"hip":[0.3,0.7],"shoulder":[0.3,0.5],"height":0.2}
+        """.utf8))
+        let impact = RallyHit(time:2.0/30,player:grip,kind:"杀球",audio:true,point:CGPoint(x:152.0/256,y:0.5))
+        let movieFrames = (0..<5).map { RallyFrame(time:Double($0)/30,ball:nil,players:[grip]) }
+        let racketFilm = MatchFilm(frames:movieFrames,court:rect)
+        let images = (0..<5).map { i -> HeadScan.Shot in
+            let angle = Double(i-2)*0.78
+            var pixels = [UInt8](repeating:0,count:256*256)
+            for y in -36...36 {
+                for x in -36...36 {
+                    let u = Double(x)*cos(angle)+Double(y)*sin(angle)
+                    let v = Double(y)*cos(angle)-Double(x)*sin(angle)
+                    if (abs(v)<1.3 && (0...19).contains(u)) || abs(hypot(u-24,v*1.3)-5)<1.4 {
+                        pixels[(128+y)*256+128+x] = 255
+                    }
+                }
+            }
+            return HeadScan.Shot(time:movieFrames[i].time,pixels:pixels)
+        }
+        let estimate = HeadScan.estimate(images,index:2,hit:impact,film:racketFilm,width:256,height:256)
+        // 24 pixel radius, 1.56 radian sweep over two 30fps frames.
+        let expected = 2*24*sin(0.78)*6.1/256*15*3.6
+        assert(abs(Double(estimate ?? 0)-expected)<5)
+        assert(HeadScan.estimate(Array(repeating:images[0],count:5),index:2,hit:impact,film:racketFilm,width:256,height:256) == nil)
+        print("PASS synthetic racket sweep and stationary-frame rejection",estimate ?? 0)
         let narrow = CourtMap([CGPoint(x:0.5,y:0),CGPoint(x:0.9,y:0),CGPoint(x:0.9,y:1),CGPoint(x:0.5,y:1)])!
         let neighbour = try person(5,0.31)
         let flight = (0..<8).map { i in

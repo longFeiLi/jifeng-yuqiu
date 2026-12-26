@@ -96,6 +96,7 @@ struct Clip: Identifiable {
             UserDefaults.standard.removeObject(forKey:clip.cornerKey)
             UserDefaults.standard.removeObject(forKey:clip.soloKey)
             UserDefaults.standard.removeObject(forKey:clip.speedKey)
+            try? FileManager.default.removeItem(at:clip.headCache)
             UserDefaults.standard.removeObject(forKey:"review."+clip.id)
             try? FileManager.default.removeItem(at:URL.cachesDirectory.appendingPathComponent("impacts-v1-"+clip.id+".json"))
             reload()

@@ -28,6 +28,7 @@ private struct RealFootage:UIViewRepresentable {
 extension Clip {
     var analysisCache:URL { URL.cachesDirectory.appendingPathComponent("rally-v1-"+id+".plist") }
     var soloKey:String { "solo-v1-"+id }
+    var headCache:URL { URL.cachesDirectory.appendingPathComponent("head-v2-"+id+".json") }
     var speedKey:String { "racket-v1-"+id }
     var cornerKey:String { "court-v1-"+id }
 }
@@ -65,8 +66,10 @@ struct RallyStudio:View {
     @State private var exportError = ""
     @State private var cutting:Int?
     @State private var result:Clip?
-    @State private var measuring:RallyHit?
-    @State private var firstPoint:CGPoint?
+    @State private var revision = 0
+    @State private var scanningHeads = false
+    @State private var scanFailed = false
+    @State private var frameRate = 30.0
     @State private var speeds = [String:Int]()
     private func cut(_ group:Exchange) {
         guard cutting == nil else { return }
@@ -103,31 +106,49 @@ struct RallyStudio:View {
     private func ballLabel(_ hit:RallyHit)->String {
         let kind = hit.kind == "待确认" ? "击球" : hit.kind
         if let value = speeds[String(hit.time)] { return "\(kind) · 拍速 ≈\(value) km/h" }
-        if let value = film?.shuttleSpeed(hit,aspect:aspect) { return "\(kind) · 球速 ≈\(value) km/h" }
-        return "\(kind) · 速度 —"
+        return kind+" · 拍速 —"
     }
     private func speed(_ hit:RallyHit)->String {
-        if let value = speeds[String(hit.time)] { return "拍头投影 ≈\(value) km/h" }
-        guard map != nil else { return "请先校准场地" }
-        if let value = film?.shuttleSpeed(hit,aspect:aspect) { return "球速投影 ≈\(value) km/h" }
-        return "轨迹不足"
+        if let value = speeds[String(hit.time)] { return "拍头 ≈\(value) km/h" }
+        return scanningHeads ? "拍头识别中" : "拍头未识别"
     }
-    private func measure(_ hit:RallyHit,_ point:CGPoint) {
-        guard let film,let map,let p = hit.player else { return }
-        let i = film.index(hit.time)
-        guard i>0 else { return }
-        let stamp = film.frames[i-1].time
-        if let firstPoint {
-            guard abs(time-hit.time)<0.01 else { return }
-            if let v = map.projectedSpeed(from:firstPoint,to:point,dt:hit.time-stamp,foot:p.foot,aspect:aspect) {
-                speeds[String(hit.time)] = v
-                UserDefaults.standard.set(speeds,forKey:clip.speedKey)
-            } else { exportError = "无法测量，请检查场地标定和两帧的拍头位置。" }
-            measuring = nil
-        } else if abs(time-stamp)<0.01 {
-            firstPoint = point
-            jump(hit.time)
+    private struct CachedHeads:Codable {
+        let court:CourtMap
+        let times:[Double]
+        let speeds:[String:Int]
+    }
+    private func readHeads() async {
+        guard let film,let map,!groups.isEmpty else { return }
+        let hits = groups.flatMap(\.hits)
+        let times = hits.map(\.time)
+        let file = clip
+        let generation = revision
+        if let data = try? Data(contentsOf:file.headCache),
+           let saved = try? JSONDecoder().decode(CachedHeads.self,from:data),saved.court == map,saved.times == times {
+            speeds = saved.speeds
+            scanningHeads = false
+            return
         }
+        scanningHeads = true
+        scanFailed = false
+        let scan = Task.detached(priority:.utility) {
+            try await HeadScan.scan(file.url,film:film,hits:hits) { partial in
+                Task { @MainActor in
+                    if revision == generation && scanningHeads { speeds = partial }
+                }
+            }
+        }
+        do {
+            let values = try await withTaskCancellationHandler(operation:{ try await scan.value },onCancel:{ scan.cancel() })
+            guard !Task.isCancelled,generation == revision else { return }
+            speeds = values
+            let cache = CachedHeads(court:map,times:times,speeds:values)
+            try? JSONEncoder().encode(cache).write(to:file.headCache,options:.atomic)
+        } catch {
+            guard !Task.isCancelled,generation == revision else { return }
+            scanFailed = true
+        }
+        scanningHeads = false
     }
     init(clip:Clip) {
         self.clip = clip
@@ -145,6 +166,8 @@ struct RallyStudio:View {
             let length = try await video.load(.duration).seconds
             guard length.isFinite,length>0,let first = try await video.loadTracks(withMediaType:.video).first else { throw CocoaError(.fileReadCorruptFile) }
             duration = length
+            let fps = Double(try await first.load(.nominalFrameRate))
+            frameRate = fps.isFinite && fps>0 ? min(60,max(24,fps)) : 30
             let transform = try await first.load(.preferredTransform)
             let size = try await first.load(.naturalSize).applying(transform)
             if size.height != 0 { aspect = abs(size.width/size.height) }
@@ -168,18 +191,25 @@ struct RallyStudio:View {
             sounds = result.1
             let saved = UserDefaults.standard.data(forKey:clip.cornerKey).flatMap { try? JSONDecoder().decode(CourtMap.self,from:$0) }
             raw = result.0
-            apply(saved ?? result.0.court,to:result.0)
+            await apply(saved ?? result.0.court,to:result.0)
 
         } catch is CancellationError { }
         catch { self.error = "分析未完成 · "+error.localizedDescription }
     }
-    private func apply(_ court:CourtMap?,to film:MatchFilm) {
+    private func apply(_ court:CourtMap?,to film:MatchFilm) async {
+        let sounds = self.sounds
+        let output = await Task.detached(priority:.userInitiated) {
+            let view = film.roster(court)
+            let groups = view.exchanges(sounds:sounds,map:court)
+            return (view,groups,(1...4).map { PlayerReport(id:$0,film:view,groups:groups) })
+        }.value
+        guard !Task.isCancelled else { return }
         map = court
-        let view = film.roster(court)
-        self.film = view
-        groups = view.exchanges(sounds:sounds,map:court)
-        reports = (1...4).map { PlayerReport(id:$0,film:view,groups:groups) }
-        speeds = UserDefaults.standard.dictionary(forKey:clip.speedKey) as? [String:Int] ?? [:]
+        (self.film,groups,reports) = output
+        speeds = [:]
+        scanningHeads = false
+        scanFailed = false
+        revision += 1
         calibrating = false
         points = []
     }
@@ -189,7 +219,7 @@ struct RallyStudio:View {
     }
     private func replay(_ t:Double) {
         jump(t-0.65)
-        player.playImmediately(atRate:0.5)
+        player.play()
         showList = false
         rosterOpen = false
     }
@@ -198,7 +228,7 @@ struct RallyStudio:View {
             let portrait = g.size.height>g.size.width
             let width = min(max(g.size.width,g.size.height),min(g.size.width,g.size.height)*16/9)
             let height = width*9/16
-            TimelineView(.periodic(from:.now,by:0.09)) { _ in
+            TimelineView(.periodic(from:.now,by:0.08)) { _ in
                 board(time,width:width,height:height)
             }
             .frame(width:width,height:height)
@@ -212,6 +242,7 @@ struct RallyStudio:View {
             defer { UIApplication.shared.isIdleTimerDisabled = previous }
             await open()
         }
+        .task(id:revision) { await readHeads() }
         .onDisappear { player.pause() }
         .fileExporter(isPresented:$exporting,document:export,contentType:.commaSeparatedText,defaultFilename:"疾风羽球回合解析") {
             if case .failure(let problem) = $0 { exportError = problem.localizedDescription }
@@ -248,47 +279,52 @@ struct RallyStudio:View {
                     Button(usingNet ? "半场标定" : "全场标定") { usingNet.toggle(); points = [] }
                 } else {
                     Button(rosterOpen ? "返回比赛":"球员复盘") { rosterOpen.toggle(); showList = false }
-                        .disabled(film == nil || measuring != nil).foregroundStyle(ice)
+                        .disabled(film == nil).foregroundStyle(ice)
                 }
                 Button(calibrating ? "取消" : "校准场地") {
                     player.pause()
                     points = []
                     calibrating.toggle()
-                }.disabled(film == nil || measuring != nil || cutting != nil)
+                }.disabled(film == nil || cutting != nil)
                 Button {
                     player.pause()
                     export = CSVFile(Exchange.table(groups,map:map))
                     exporting = true
                 } label: { Image(systemName:"square.and.arrow.up") }.disabled(groups.isEmpty).accessibilityLabel("导出回合明细")
-                Button("数据明细") { player.pause(); details = true }.disabled(film == nil || measuring != nil || cutting != nil)
+                Button("数据明细") { player.pause(); details = true }.disabled(film == nil || cutting != nil)
             }.font(.caption.bold()).frame(height:30).padding(.horizontal,8)
             HStack(spacing:6) {
                 VStack(spacing:3) {
                     ZStack {
                         RealFootage(player:player)
                         if let film,!film.frames.isEmpty {
-                            if measuring == nil {
-                                trace(film,time:t,hit:hit)
-                                if !calibrating,showPaths,let group {
-                                    Text("\(group.count(at:t)) 拍")
-                                        .font(.system(size:14,weight:.bold,design:.rounded).monospacedDigit())
-                                        .foregroundStyle(gold).padding(.horizontal,10).padding(.vertical,5)
-                                        .background(.black.opacity(0.8),in:Capsule()).padding(8)
-                                        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-                                        .allowsHitTesting(false)
+                            TimelineView(.animation(minimumInterval:1/frameRate,paused:player.rate == 0)) { _ in
+                                let now = time
+                                let current = groups.first { now >= $0.start-0.75 && now <= $0.end+0.65 }
+                                ZStack {
+                                    trace(film,time:now,hit:current?.hits.last { $0.time <= now })
+                                    if !calibrating,showPaths,let group = current {
+                                        Text("\(group.count(at:now)) 拍")
+                                            .font(.system(size:14,weight:.bold,design:.rounded).monospacedDigit())
+                                            .foregroundStyle(gold).padding(.horizontal,10).padding(.vertical,5)
+                                            .background(.black.opacity(0.8),in:Capsule()).padding(8)
+                                            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+                                            .allowsHitTesting(false)
+                                    }
                                 }
                             }
                         }
                     }.frame(width:w,height:w/aspect).clipped().contentShape(Rectangle())
                         .onTapGesture(coordinateSpace:.local) { p in
-                            if let measuring { measure(measuring,CGPoint(x:p.x/w,y:p.y*aspect/w)) }
-                            else if calibrating,let film = raw {
+                            if calibrating,let film = raw {
                                 points.append(CGPoint(x:p.x/w,y:p.y*aspect/w))
                                 if points.count == 4 {
                                     if let court = CourtMap(points,usingNet:usingNet) {
                                         UserDefaults.standard.set(try? JSONEncoder().encode(court),forKey:clip.cornerKey)
                                         UserDefaults.standard.removeObject(forKey:clip.speedKey)
-                                        apply(court,to:film)
+                                        points = []
+                                        calibrating = false
+                                        Task { await apply(court,to:film) }
                                     } else { points = [] }
                                 }
                             } else { playPause() }
@@ -300,7 +336,7 @@ struct RallyStudio:View {
                         Slider(value:Binding(get:{ t },set:{ jump($0) }),in:0...max(0.1,duration))
                         Text(tick(duration)).foregroundStyle(dim).monospacedDigit()
                         Button { player.playImmediately(atRate:player.rate == 0.5 ? 1:0.5) } label: { Text(player.rate == 0.5 ? "1×":"½×").frame(width:26,height:26) }
-                    }.font(.caption.bold()).padding(.horizontal,6).frame(height:26).disabled(measuring != nil)
+                    }.font(.caption.bold()).padding(.horizontal,6).frame(height:26)
                     advice(hit).frame(width:available,height:42)
                 }.frame(width:available)
                 sidePanel(t,group:group,hit:hit)
@@ -362,7 +398,6 @@ struct RallyStudio:View {
         }.allowsHitTesting(false)
     }
     private func tip(_ hit:RallyHit?)->String {
-        if measuring != nil { return firstPoint == nil ? "第 1 帧 · 点触球前一帧的拍面中心，看不清请取消。" : "第 2 帧 · 点触球时的拍面中心。仅估算画面平面内的平均拍速。" }
         if calibrating { return "依次点选 · "+(usingNet ? ["远端左底角","远端右底角","右网柱底部","左网柱底部"] : ["远端左底角","远端右底角","近端右底角","近端左底角"])[min(points.count,3)] }
         guard let film else { return "正在读取画面。架固定机位、拍全两侧底线，便于判断站位。" }
         guard let hit,let person = hit.player else { return "蓝点为球员站位，金线为画面球路。点球员复盘查看四人动作。" }
@@ -383,7 +418,7 @@ struct RallyStudio:View {
         if let p = map?.floor(person.foot),abs(p.y-6.7)<2.15 {
             return "P\(person.id) · 前场击球。回看触球后有没有及时收拍，给下一拍留出反应时间。"
         }
-        return "P\(person.id) · 半速核对触球前的举拍和击球后还原。画面不足以判断动作优劣。"
+        return "P\(person.id) · 可用半速核对触球前的举拍和击球后还原。画面不足以判断动作优劣。"
     }
     private func advice(_ hit:RallyHit?)->some View {
         HStack(spacing:8) {
@@ -397,7 +432,7 @@ struct RallyStudio:View {
             HStack {
                 Text(showList ? "目录 · \(groups.count) 回合" : (rosterOpen ? "球员复盘" : "回合解析")).font(.subheadline.bold()).foregroundStyle(gold)
                 Spacer()
-                Button(showList ? "返回回放":"目录 · \(groups.count) 回合") { player.pause(); rosterOpen = false; showList.toggle() }.disabled(measuring != nil).foregroundStyle(ice)
+                Button(showList ? "返回回放":"目录 · \(groups.count) 回合") { player.pause(); rosterOpen = false; showList.toggle() }.foregroundStyle(ice)
             }
             if !error.isEmpty {
                 Text(error).lineLimit(3)
@@ -406,11 +441,16 @@ struct RallyStudio:View {
                 if groups.isEmpty && !rosterOpen {
                     Text(map == nil ? "请先点「校准场地」圈定当前球场，再统计回合。" : "未识别到可靠的回合。可检查球路或校准场地后重试。").foregroundStyle(dim)
                 }
-                if measuring != nil {
-                    Text("测拍头速度").font(.headline)
-                    Text("依次点两帧的拍面中心。透视和运动模糊会影响结果。").foregroundStyle(dim)
-                    Button("取消测量") { measuring = nil }.foregroundStyle(ice)
-                } else if rosterOpen {
+                if !scanningHeads,!scanFailed,!showList,!rosterOpen,group == nil,
+                   let fastest = speeds.max(by:{ $0.value < $1.value }),let stamp = Double(fastest.key) {
+                    Button("回看最高估算拍速 · "+String(fastest.value)+" km/h") { jump(stamp+0.002) }.foregroundStyle(ice)
+                }
+                if scanFailed {
+                    Button("拍头识别中断 · 重试") { revision += 1 }.foregroundStyle(ice)
+                } else if scanningHeads {
+                    Text("自动识别拍头中 · 可播放").font(.caption2).foregroundStyle(ice)
+                }
+                if rosterOpen {
                     ScrollView {
                         VStack(alignment:.leading,spacing:10) {
                             Text("按半场与衣着跟踪，交叉或换边可能换号。右手动作仅供参考。").font(.caption2).foregroundStyle(dim)
@@ -440,13 +480,7 @@ struct RallyStudio:View {
                     HStack {
                         VStack(alignment:.leading,spacing:5) {
                             Text(hit.map(speed) ?? "等待击球").foregroundStyle(gold).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
-                            if let hit,hit.player != nil,map != nil,film.index(hit.time)>0 {
-                                Button("逐帧测拍速") {
-                                    firstPoint = nil
-                                    measuring = hit
-                                    jump(film.frames[film.index(hit.time)-1].time)
-                                }.foregroundStyle(ice)
-                            }
+                            if let hit { Text(hit.kind).foregroundStyle(ice) }
                         }
                         Spacer(minLength:0)
                         scissors(group)
@@ -462,6 +496,7 @@ struct RallyStudio:View {
                                             Text(event.player.map{"P\($0.id)"} ?? "?")
                                             Spacer(minLength:1)
                                             Text(event.kind)
+                                            if let v = speeds[String(event.time)] { Text("\(v) km/h").foregroundStyle(ice) }
                                         }.font(.system(size:11,weight:.medium)).lineLimit(1).minimumScaleFactor(0.7)
                                             .foregroundStyle(hit?.time == event.time ? gold : .white).padding(6)
                                             .background(.white.opacity(0.06),in:RoundedRectangle(cornerRadius:6))
@@ -491,7 +526,7 @@ struct RallyStudio:View {
                         }
                     }
                 }
-                if !showList && group != nil { Text("投影速度仅供参考 · 不含纵深").font(.caption2).foregroundStyle(dim) }
+                if !showList && group != nil { Text("拍头投影估算 · 不含纵深").font(.caption2).foregroundStyle(dim) }
             } else {
                 Spacer()
                 Text("\(Int(progress*100))%").font(.title.bold().monospacedDigit())
