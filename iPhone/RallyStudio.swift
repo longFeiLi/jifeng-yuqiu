@@ -100,6 +100,12 @@ struct RallyStudio:View {
                 .frame(width:40,height:40).contentShape(Rectangle())
         }.disabled(cutting != nil).accessibilityLabel("剪出第\(group.id)回合")
     }
+    private func ballLabel(_ hit:RallyHit)->String {
+        let kind = hit.kind == "待确认" ? "击球" : hit.kind
+        if let value = speeds[String(hit.time)] { return "\(kind) · 拍速 ≈\(value) km/h" }
+        if let value = film?.shuttleSpeed(hit,aspect:aspect) { return "\(kind) · 球速 ≈\(value) km/h" }
+        return "\(kind) · 速度 —"
+    }
     private func speed(_ hit:RallyHit)->String {
         if let value = speeds[String(hit.time)] { return "拍头投影 ≈\(value) km/h" }
         guard map != nil else { return "请先校准场地" }
@@ -261,7 +267,17 @@ struct RallyStudio:View {
                     ZStack {
                         RealFootage(player:player)
                         if let film,!film.frames.isEmpty {
-                            if measuring == nil { trace(film,time:t,count:group?.count(at:t) ?? 0) }
+                            if measuring == nil {
+                                trace(film,time:t,hit:hit)
+                                if !calibrating,showPaths,let group {
+                                    Text("\(group.count(at:t)) 拍")
+                                        .font(.system(size:14,weight:.bold,design:.rounded).monospacedDigit())
+                                        .foregroundStyle(gold).padding(.horizontal,10).padding(.vertical,5)
+                                        .background(.black.opacity(0.8),in:Capsule()).padding(8)
+                                        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+                                        .allowsHitTesting(false)
+                                }
+                            }
                         }
                     }.frame(width:w,height:w/aspect).clipped().contentShape(Rectangle())
                         .onTapGesture(coordinateSpace:.local) { p in
@@ -298,7 +314,7 @@ struct RallyStudio:View {
             player.play()
         } else { player.pause() }
     }
-    private func trace(_ film:MatchFilm,time t:Double,count:Int)->some View {
+    private func trace(_ film:MatchFilm,time t:Double,hit:RallyHit?)->some View {
         Canvas { ctx,size in
             func loc(_ p:CGPoint)->CGPoint { CGPoint(x:p.x*size.width,y:p.y*size.height) }
             func dot(_ p:CGPoint,_ color:Color,_ r:Double) {
@@ -327,15 +343,20 @@ struct RallyStudio:View {
                 let q = loc(CGPoint(x:p.shoulder.x,y:p.shoulder.y-p.height*0.8))
                 ctx.draw(Text("P\(p.id)").font(.system(size:10,weight:.black)).foregroundColor(ice),at:q)
             }
-            if let ball = film.frames[i].ball {
+            if let ball = film.displayBall(at:i) {
                 dot(ball,.black.opacity(0.65),4)
                 dot(ball,gold,3)
-                if count > 0 {
+                if let hit,t-hit.time <= 1.5 {
+                    let label = ctx.resolve(Text(ballLabel(hit)).font(.system(size:11,weight:.bold).monospacedDigit()).foregroundColor(gold))
+                    let width = min(size.width-4,label.measure(in:size).width+16)
                     let point = loc(ball)
-                    let center = CGPoint(x:min(size.width-22,max(22,point.x)),y:point.y < 26 ? point.y+16 : point.y-16)
-                    let box = CGRect(x:center.x-21,y:center.y-9,width:42,height:18)
-                    ctx.fill(Path(roundedRect:box,cornerRadius:9),with:.color(.black.opacity(0.84)))
-                    ctx.draw(Text("\(count) 拍").font(.system(size:11,weight:.bold)).foregroundColor(gold),at:center)
+                    let x = min(size.width-width/2-2,max(width/2+2,point.x))
+                    let above = point.y-18
+                    let below = above < 12 || (above < 45 && x-width/2 < 72)
+                    let y = below ? max(point.y+18,x-width/2 < 72 ? 47 : 12) : above
+                    let box = CGRect(x:x-width/2,y:y-10,width:width,height:20)
+                    ctx.fill(Path(roundedRect:box,cornerRadius:10),with:.color(.black.opacity(0.84)))
+                    ctx.draw(label,at:CGPoint(x:x,y:y))
                 }
             }
         }.allowsHitTesting(false)

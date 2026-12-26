@@ -470,6 +470,16 @@ extension CourtMap {
 }
 
 extension MatchFilm {
+    // Bridge one missed detection for display only. Never feed this into speed or hit attribution.
+    func displayBall(at i:Int)->CGPoint? {
+        guard frames.indices.contains(i) else { return nil }
+        if let ball = frames[i].ball { return ball }
+        guard i>0,i+1<frames.count,let a = frames[i-1].ball,let b = frames[i+1].ball else { return nil }
+        let dt = frames[i+1].time-frames[i-1].time
+        guard dt > 0,dt <= 0.09,hypot((b.x-a.x)*1.78,b.y-a.y)<0.28 else { return nil }
+        let f = (frames[i].time-frames[i-1].time)/dt
+        return CGPoint(x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f)
+    }
     func shuttleSpeed(_ hit:RallyHit,aspect:Double)->Int? {
         guard let court,let p = hit.player,!frames.isEmpty else { return nil }
         let i = index(hit.time)

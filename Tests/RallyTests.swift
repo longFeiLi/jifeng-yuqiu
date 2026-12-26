@@ -54,6 +54,13 @@ import Foundation
         assert(raw.roster(nil).frames.allSatisfy { $0.ball == nil && $0.players.isEmpty })
         assert(games[0].count(at:0) == 0 && games[0].count(at:0.1) == 1 && games[0].count(at:2) == 2)
         print("PASS neighbouring court separation, uncalibrated footage, running rally count")
+        let missed = MatchFilm(frames:[
+            RallyFrame(time:0,ball:CGPoint(x:0.4,y:0.5),players:[]),
+            RallyFrame(time:0.03,ball:nil,players:[]),
+            RallyFrame(time:0.06,ball:CGPoint(x:0.5,y:0.5),players:[])
+        ],court:nil)
+        assert(missed.displayBall(at:1) == CGPoint(x:0.45,y:0.5))
+        assert(missed.frames[1].ball == nil && missed.displayBall(at:3) == nil)
         let one = Exchange(id:1,hits:[hits[0]],mode:"双打")
         let two = Exchange(id:2,hits:[hits[1]],mode:"双打")
         let bothGroups = [one,two]
