@@ -142,7 +142,12 @@ struct MatchFilm:Codable {
                     if let q = map?.floor(person.foot), !(-1...7.1).contains(q.x) || !(-1.5...14.9).contains(q.y) { continue }
                     func dist(_ q:CGPoint)->Double { hypot((p.x-q.x)*1.78,p.y-q.y)/h }
                     let wrist = [person.hand,person.left].compactMap{$0}.map(dist).min() ?? 10
-                    let distance = min(wrist,dist(person.shoulder)*0.74+0.46)
+                    let bothVisible = person.hand != nil && person.left != nil
+                    let fallback = dist(person.shoulder)*0.78 + (bothVisible ? 1.25 : 0.66)
+                    // A distant wrist has larger localization error relative to its
+                    // apparent torso. Do not let a large, stationary foreground
+                    // shoulder win over the opponent's extended hand.
+                    let distance = min(wrist,fallback)*sqrt(min(1.6,max(0.55,h/0.1)))
                     if distance < 2.4 && distance < (players[person.id]?.1 ?? 2) { players[person.id] = (person,distance) }
                 }
             }
@@ -173,7 +178,17 @@ struct MatchFilm:Codable {
                 groups[groups.count-1].append(hit)
             } else { groups.append([hit]) }
         }
-        return groups.enumerated().map { index,group in
+        // Use a match-wide prior. Occlusion for a few frames must not
+        // turn a doubles game into singles mid-rally.
+        let fullTeams = frames.filter { f in
+            f.players.count == 4 && f.players.filter { $0.id <= 2 }.count == 2
+        }.count
+        let doubles = map != nil && fullTeams >= max(6,frames.count/10)
+        let valid = groups.filter { group in
+            guard group.count == 1 else { return true }
+            return group[0].kind == "发球" && group[0].audio
+        }
+        return valid.enumerated().map { index,group in
             let first = self.index(group.first!.time),last = self.index(group.last!.time)
             let counts = frames[first...last].map { f in
                 f.players.filter { player in
@@ -182,8 +197,18 @@ struct MatchFilm:Codable {
                 }.count
             }
             let four = counts.filter{$0==4}.count,two = counts.filter{$0==2}.count
-            let mode = four*6 >= counts.count ? "双打" : two*5 >= counts.count && !counts.contains(where:{$0>=3}) ? "单打" : "待确认"
-            return Exchange(id:index+1,hits:group,mode:mode)
+            let mode = doubles || four*6 >= counts.count ? "双打" : two*5 >= counts.count && !counts.contains(where:{$0>=3}) ? "单打" : "待确认"
+            // Two consecutive same-side contacts imply a missed observation
+            // or an ambiguous hitter. Keep the trajectory but abstain on identity.
+            var resolved = group
+            for j in 1..<group.count {
+                guard let a = group[j-1].player,let b = group[j].player,
+                      (a.id<=2) == (b.id<=2) else { continue }
+                let k = group[j].audio && !group[j-1].audio ? j-1 : j
+                let h = group[k]
+                resolved[k] = RallyHit(time:h.time,player:nil,kind:"待确认",audio:h.audio,point:h.point)
+            }
+            return Exchange(id:index+1,hits:resolved,mode:mode)
         }
     }
     static func classify(height:Double,vy:Double,speed:Double,net:Bool,launch:Bool,incoming:Double,swing:Double)->String {
